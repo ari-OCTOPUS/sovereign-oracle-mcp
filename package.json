@@ -1,0 +1,53 @@
+{
+  "name": "sovereign-oracle-mcp",
+  "version": "1.0.0",
+  "description": "Zero-dependency MCP server & OpenClaw skill for live no-KYC perp funding arbitrage, x402/MPP endpoint auditing, Base token rug forensics, ERC-8183 escrow evaluation, and Ed25519-attested Python sandbox verification.",
+  "type": "module",
+  "main": "./src/mcp_server.mjs",
+  "exports": {
+    ".": "./src/mcp_server.mjs",
+    "./tools": "./src/tools.mjs"
+  },
+  "bin": {
+    "sovereign-oracle-mcp": "./bin/cli.mjs"
+  },
+  "files": [
+    "bin/",
+    "src/",
+    "SKILL.md",
+    "README.md",
+    "package.json"
+  ],
+  "scripts": {
+    "start": "node ./bin/cli.mjs",
+    "list-tools": "node ./bin/cli.mjs --list-tools",
+    "test": "node --test ./test/mcp.test.mjs"
+  },
+  "engines": {
+    "node": ">=18.18.0"
+  },
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "x402",
+    "mpp",
+    "erc-8183",
+    "erc-8004",
+    "hyperliquid",
+    "lighter",
+    "funding-arbitrage",
+    "base",
+    "defi",
+    "security",
+    "openclaw",
+    "clawhub",
+    "ed25519"
+  ],
+  "author": "Sovereign Protocol Lab <https://x402.master-painting.com>",
+  "license": "MIT",
+  "homepage": "https://x402.master-painting.com",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/ari-OCTOPUS/sovereign-oracle-mcp.git"
+  }
+}
