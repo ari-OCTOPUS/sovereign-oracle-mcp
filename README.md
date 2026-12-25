@@ -2,7 +2,7 @@
 
 > **Zero-dependency MCP server & OpenClaw skill** for live no-KYC perp funding arbitrage, x402 / Tempo MPP endpoint compliance probing, Base ERC-20 rug/LP forensics, ERC-8183 escrow evaluation, and Ed25519-attested Python sandbox verification.
 
-- **0 external npm dependencies** — pure Node.js ESM (`>=18.18.0`), instant cold start via `npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0`.
+- **0 external npm dependencies** — pure Node.js ESM (`>=18.18.0`), instant cold start via `npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0`.
 - **2 FREE Hook Tools** (zero signup, zero API key, zero payment) so any developer or agent gets immediate value on install.
 - **5 Paid Pro Tools** backed directly by [`https://x402.master-painting.com`](https://x402.master-painting.com) over x402 v2 and Tempo MPP. A paid tool asks for the live price first and sends your payment credential only when the price is within the limit.
 - **SSRF-hardened** probe engine blocking loopback, cloud metadata (`169.254.169.254`), RFC 1918, IPv6 ULA/Fly 6PN, and cross-hop redirects.
@@ -25,14 +25,14 @@
 
 ## 1-Click & Copy-Paste Setup
 
-Every command below names one version (`#v1.1.0`). A newer version runs only after you change the number yourself. A tag can be moved, so for code that can never change, put a full commit hash in place of `v1.1.0`.
+Every command below names one version (`#v1.1.0`). A newer version runs only after you change the number yourself. A tag can be moved, so for code that can never change, put a full commit hash in place of `v1.1.0` (needs npm 11 or later).
 
-Since version 12, npm fetches a package from Git only when the command allows it. `--allow-git=root` allows it for this package alone, not for dependencies (it has none).
+Since version 12, npm fetches a package from Git only when the command allows it with `--allow-git=all`. This package has no dependencies, so nothing else is fetched.
 
 ### 1. Claude Code (CLI)
 
 ```bash
-claude mcp add sovereign-oracle -- npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
+claude mcp add sovereign-oracle -- npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
 ```
 
 With an optional agent payment header pre-configured:
@@ -41,7 +41,7 @@ With an optional agent payment header pre-configured:
 claude mcp add sovereign-oracle \
   -e SOVEREIGN_ORACLE_URL=https://x402.master-painting.com \
   -e SOVEREIGN_PAYMENT_HEADER="YOUR_SIGNED_X402_BASE64_PAYLOAD" \
-  -- npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
+  -- npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
 ```
 
 ### 2. Cursor (`~/.cursor/mcp.json` or `.cursor/mcp.json`)
@@ -51,7 +51,7 @@ claude mcp add sovereign-oracle \
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"],
+      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"],
       "env": {
         "SOVEREIGN_ORACLE_URL": "https://x402.master-painting.com"
       }
@@ -70,7 +70,7 @@ claude mcp add sovereign-oracle \
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"],
+      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"],
       "env": {
         "SOVEREIGN_ORACLE_URL": "https://x402.master-painting.com"
       }
@@ -84,7 +84,7 @@ claude mcp add sovereign-oracle \
 - **Name:** `sovereign-oracle`
 - **Type:** `stdio`
 - **Command:** `npx`
-- **Arguments:** `["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"]`
+- **Arguments:** `["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"]`
 - **Environment:** `SOVEREIGN_ORACLE_URL=https://x402.master-painting.com`
 
 ### 5. OpenClaw / ClawHub
@@ -103,7 +103,7 @@ And register the stdio MCP backend in your OpenClaw MCP config:
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"]
+      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"]
     }
   }
 }

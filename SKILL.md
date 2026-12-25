@@ -53,7 +53,7 @@ Use these tools whenever a user or autonomous workflow asks to:
 ## Quick Launch (MCP stdio)
 
 ```bash
-npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
+npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
 ```
 
 Or run locally without npm registry:

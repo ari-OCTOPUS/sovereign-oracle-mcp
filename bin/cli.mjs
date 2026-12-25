@@ -3,10 +3,10 @@
  * CLI entrypoint for sovereign-oracle-mcp
  *
  * Usage:
- *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0               # Start MCP JSON-RPC 2.0 server over stdio
- *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --list-tools  # Print registered tools & pricing
- *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --version     # Print version
- *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --help        # Print help
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0               # Start MCP JSON-RPC 2.0 server over stdio
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --list-tools  # Print registered tools & pricing
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --version     # Print version
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --help        # Print help
  */
 
 import { createMcpServer } from "../src/mcp_server.mjs";

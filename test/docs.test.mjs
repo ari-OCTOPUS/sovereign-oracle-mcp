@@ -24,11 +24,12 @@ for (const file of DOCUMENTS) {
 
   test(`${file}: every install command also works with npm 12`, () => {
     // Since version 12, npm fetches a package from Git only when the command allows it.
+    // The narrower --allow-git=root fails with npx in npm 11.10 to 11.12.
     const commands = read(file).split("\n").filter((line) => line.includes(PACKAGE) && /-y\b/.test(line));
 
     assert.ok(commands.length);
     for (const command of commands) {
-      assert.match(command, /--allow-git=root["',\s]+github:/, command);
+      assert.match(command, /--allow-git=all["',\s]+github:/, command);
     }
   });
 
