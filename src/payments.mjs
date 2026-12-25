@@ -85,16 +85,28 @@ export function parseWwwAuthenticatePayment(headerValue) {
   return { present: challenges.length > 0, raw, params: challenges[0] ?? {}, challenges };
 }
 
+const PLAIN_JSON = /^\{/;
+const BASE64 = /^[\w+/-]+={0,2}$/;
+
+/**
+ * The offers in the payment headers, from the newer name and the older one. A header that is sent twice arrives
+ * as one text with a comma in it. null stands for an offer that can't be read: another program may read it.
+ */
+function readPaymentHeaders(headers) {
+  return ["payment-required", "x-payment-required"]
+    .map((name) => headers.get(name)?.trim())
+    .filter(Boolean)
+    .flatMap((text) => (PLAIN_JSON.test(text) ? [text] : text.split(/\s*,\s*/)))
+    .map((text) => (PLAIN_JSON.test(text) || BASE64.test(text) ? decodeBase64Json(text) : null));
+}
+
 export function parseX402Quote(headers, bodyJson = null) {
-  const prHeader =
-    headers.get("payment-required") ||
-    headers.get("x-payment-required") ||
-    "";
+  const inHeaders = readPaymentHeaders(headers);
   const wwwAuth = headers.get("www-authenticate") || "";
   const mpp = parseWwwAuthenticatePayment(wwwAuth);
 
-  let decoded = decodeBase64Json(prHeader);
-  let quoteSource = prHeader ? "header" : "none";
+  let decoded = inHeaders.find(Boolean) ?? null;
+  let quoteSource = inHeaders.length ? "header" : "none";
   if (!decoded && bodyJson && typeof bodyJson === "object") {
     if (Array.isArray(bodyJson.accepts) || bodyJson.x402Version !== undefined) {
       decoded = bodyJson;
@@ -143,6 +155,7 @@ export function parseX402Quote(headers, bodyJson = null) {
     mpp_challenge: mpp.present ? mpp.params : null,
     mpp_challenges: mpp.challenges,
     raw_decoded_quote: decoded,
+    header_offers: inHeaders,
   };
 }
 
@@ -296,16 +309,20 @@ function tempoChallengeUsd(challenge) {
 /** The prices in a list of x402 ways to pay, or undefined when there is no such list. */
 const x402PricesUsd = (offer) => (Array.isArray(offer?.accepts) ? offer.accepts.map(x402OptionUsd) : undefined);
 
+/** The prices in the payment headers. A header without such a list asks for something that nobody can read. */
+const headerPricesUsd = (quote) => quote.header_offers.flatMap((offer) => x402PricesUsd(offer) ?? [null]);
+
 /** The price of each MPP challenge. A server gives one for each token that it takes. */
 const mppPricesUsd = (quote) => quote.mpp_challenges.map(tempoChallengeUsd);
 
 /**
  * Every price in a 402 answer: dollars, or null for one that can't be read. A version 1 client
- * reads the body and a version 2 client the header, so a price in either counts.
+ * reads the body and a version 2 client the header, so a price in either counts. The body is
+ * null when it can't be read, and undefined when it is no JSON at all.
  */
 export function offeredPricesUsd(quote, body) {
-  const x402 = [quote.raw_decoded_quote, body].flatMap((offer) => x402PricesUsd(offer) ?? []);
-  return [...new Set([...x402, ...mppPricesUsd(quote)])];
+  const inBody = body === null ? [null] : x402PricesUsd(body) ?? [];
+  return [...new Set([...headerPricesUsd(quote), ...inBody, ...mppPricesUsd(quote)])];
 }
 
 /**
@@ -313,7 +330,7 @@ export function offeredPricesUsd(quote, body) {
  * or undefined when the server doesn't offer that rail.
  */
 export function livePricesUsd(quote) {
-  const x402 = x402PricesUsd(quote.raw_decoded_quote);
+  const x402 = quote.header_offers.length ? headerPricesUsd(quote) : x402PricesUsd(quote.raw_decoded_quote);
   return { x402: x402 && highest(x402), mpp: quote.mpp_header_present ? highest(mppPricesUsd(quote)) : undefined };
 }
 

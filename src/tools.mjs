@@ -1,11 +1,11 @@
 /**
- * Sovereign Oracle MCP Tools — Zero-Dependency ESM Implementation
+ * The tools of the Sovereign Oracle MCP server, without dependencies.
  *
- * 2 FREE Hook Tools (zero payment friction):
- *   1. funding_arb_preview      — Live Hyperliquid + Lighter no-KYC perp funding spreads
- *   2. x402_endpoint_probe      — SSRF-hardened x402 / Tempo MPP 402 compliance probe
+ * 2 free tools:
+ *   1. funding_arb_preview      — funding rates on Hyperliquid and Lighter, compared
+ *   2. x402_endpoint_probe      — what a paid endpoint asks for, without paying
  *
- * 5 Paid Pro Tools (they need the server at https://x402.master-painting.com to be up):
+ * 5 paid tools (they need the server at https://x402.master-painting.com to be up):
  *   3. rug_liquidity_forensics  — POST /v1/base/rug-liquidity-forensics ($0.035 USDC)
  *   4. erc8183_evaluate_deliverable — POST /v1/erc8183/evaluate-deliverable ($0.050 USDC)
  *   5. funding_arbitrage_pro    — POST /v1/alpha/funding-arbitrage ($0.050 USDC)
@@ -18,6 +18,7 @@ import { createHash } from "node:crypto";
 import { checkArguments } from "./arguments.mjs";
 import { refuseIfStopped, sydneyTime } from "./host.mjs";
 import {
+  decodeBase64Json,
   isPaymentReceipt,
   livePricesUsd,
   offeredPricesUsd,
@@ -32,17 +33,12 @@ import { safeFetch } from "./public_fetch.mjs";
 export { decodeBase64Json, parseWwwAuthenticatePayment, parseX402Quote } from "./payments.mjs";
 export { assertPublicUrl, isPrivateOrReservedIp, safeFetch } from "./public_fetch.mjs";
 
-export const PACKAGE_VERSION = "1.2.0";
+export const PACKAGE_VERSION = "1.3.0";
 export const DEFAULT_ORACLE_BASE_URL = "https://x402.master-painting.com";
 export const DEFAULT_HYPERLIQUID_URL = "https://api.hyperliquid.xyz/info";
 export const DEFAULT_LIGHTER_URL = "https://mainnet.zklighter.elliot.ai/api/v1/funding-rates";
 
 const USER_AGENT = `sovereign-oracle-mcp/${PACKAGE_VERSION} (+https://github.com/ari-OCTOPUS/sovereign-oracle-mcp)`;
-
-const SCALE_PREFIX_RE = /^(1000000|10000|1000|K)([A-Z0-9]+)$/;
-const K_TICKER_EXCEPTIONS = new Set([
-  "KAVA", "KAS", "KSM", "KNC", "KDA", "KMNO", "KAIA", "KAITO", "KOMA", "KILO",
-]);
 
 const PAYMENT_ARG_PROPS = {
   payment_header: {
@@ -57,12 +53,15 @@ const PAYMENT_ARG_PROPS = {
   },
 };
 
+const UNTIL_PAID = "Without a payment, this tool only tells its live price.";
+
+/** An agent chooses a tool, and pays for it, by these words. So they promise only what the tool does. */
 export const TOOL_DEFINITIONS = [
-  // -------------------- 2 FREE HOOK TOOLS --------------------
+  // -------------------- 2 free tools --------------------
   {
     name: "funding_arb_preview",
     description:
-      "[FREE] Live no-KYC perpetual funding rate arbitrage preview across Hyperliquid (1h funding) and Lighter (0-fee DEX, 8h funding). Returns top delta-neutral spreads, round-trip fee drag, and breakeven hours with zero API keys or payment required.",
+      "[FREE] Compares the funding rates of perpetual futures on Hyperliquid and Lighter, coin by coin and made yearly: where to be long and where short, the gross yearly difference, the published fees, and the hours until they are earned back. Public data, no key, no payment. Not advice: rates turn within hours, and a leveraged leg can be liquidated.",
     inputSchema: {
       type: "object",
       properties: {
@@ -71,21 +70,21 @@ export const TOOL_DEFINITIONS = [
           default: 15,
           minimum: 0,
           maximum: 10000,
-          description: "Minimum annualized gross funding spread APR (%) to include (default: 15).",
+          description: "The smallest yearly difference to list, in per cent. It is gross: fees are not taken off (default: 15).",
         },
         min_volume_usd: {
           type: "number",
           default: 250000,
           minimum: 0,
           maximum: 1000000000,
-          description: "Minimum Hyperliquid 24h notional volume in USD to filter illiquid tails (default: 250000).",
+          description: "What each of the two markets must have traded in the last 24 hours, in US dollars (default: 250000).",
         },
         max_results: {
           type: "integer",
           default: 5,
           minimum: 1,
           maximum: 10,
-          description: "Maximum number of top spreads to return in the free preview (1-10, default: 5).",
+          description: "The most spreads to list (1-10, default: 5).",
         },
       },
       additionalProperties: false,
@@ -94,7 +93,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "x402_endpoint_probe",
     description:
-      "[FREE] SSRF-hardened probe for any public HTTP/HTTPS x402 or Tempo MPP endpoint. Checks HTTP 402 response, decodes PAYMENT-REQUIRED / X-PAYMENT-REQUIRED base64 quote, inspects WWW-Authenticate: Payment (MPP) challenges, compares every offered price with expected_max_usd, and checks /.well-known agent discovery manifests. trust_verdict is about the offer, not about who the seller is.",
+      "[FREE] Asks an x402 or Tempo MPP endpoint for its price, without paying. Shows every way to pay with its price in US dollars, compares each one with expected_max_usd, and looks for the discovery pages under /.well-known. Reaches only public addresses. trust_verdict is about the offer, not about who the seller is.",
     inputSchema: {
       type: "object",
       required: ["target_url"],
@@ -107,7 +106,7 @@ export const TOOL_DEFINITIONS = [
           type: "string",
           enum: ["POST", "GET"],
           default: "POST",
-          description: "HTTP method used for the unpaid 402 probe (default: POST).",
+          description: "How to ask. POST sends an empty JSON object (default: POST).",
         },
         expected_max_usd: {
           type: "number",
@@ -125,11 +124,10 @@ export const TOOL_DEFINITIONS = [
     },
   },
 
-  // -------------------- 5 PAID PRO TOOLS (x402.master-painting.com) --------------------
+  // -------------------- 5 paid tools --------------------
   {
     name: "rug_liquidity_forensics",
-    description:
-      "[PAID $0.035 USDC via x402/MPP] Deep Base Mainnet ERC-20 rug, honeypot & LP-lock forensics via Sovereign Oracle (Honeypot.is buy/sell simulation + GoPlus taxes/owner/LP holders + DexScreener depth + Base RPC bytecode + Ed25519 receipt). Returns live 402 payment quote if unpaid.",
+    description: `[PAID $0.035 USDC via x402/MPP] Can this Base token be sold again, and at what cost? Compares Honeypot.is (trial buy and sale), GoPlus (taxes, owner's rights, holders, locked liquidity), DexScreener and the contract's code. Verdict SAFE_TO_ROUTE, CAUTION, CAUTION_HIGH_TAX (5% or more) or DO_NOT_TRADE, with the reasons, signed. What nobody knows is listed as unknown. ${UNTIL_PAID}`,
     inputSchema: {
       type: "object",
       required: ["token_address"],
@@ -137,7 +135,7 @@ export const TOOL_DEFINITIONS = [
         token_address: {
           type: "string",
           pattern: "^0x[a-fA-F0-9]{40}$",
-          description: "Base Mainnet ERC-20 token contract address (0x + 40 hex characters).",
+          description: "The token's contract on Base Mainnet (0x and 40 hex digits).",
         },
         ...PAYMENT_ARG_PROPS,
       },
@@ -146,53 +144,53 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "erc8183_evaluate_deliverable",
-    description:
-      "[PAID $0.050 USDC via x402/MPP] Independent ERC-8183 & Virtuals ACP escrow deliverable evaluator via Sovereign Oracle (Python sandbox assertions, required JSON keys, Sydney physical-edge URL livecheck, or Base token claim) with Ed25519 APPROVE/REJECT receipt.",
+    description: `[PAID $0.050 USDC via x402/MPP] Checks an agent's work against rules that you give: a Python program with your assertions, a JSON object with required keys, a web page with expected words, or a Base token that passes rug_liquidity_forensics. Returns APPROVE or REJECT with every check, signed. Meant for escrow after ERC-8183 or Virtuals ACP; it writes nothing to a chain. It knows only your rules: APPROVE doesn't mean that the work is good. ${UNTIL_PAID}`,
     inputSchema: {
       type: "object",
       required: ["deliverable_type"],
       properties: {
         job_id: {
           type: "string",
-          description: "Optional ERC-8183 or Virtuals ACP job identifier.",
+          description: "The job's number at the escrow. The answer repeats it, and that is all.",
         },
         deliverable_type: {
           type: "string",
           enum: ["python_code", "json_payload", "url_livecheck", "token_claim"],
-          description: "Category of deliverable to deterministically evaluate.",
+          description: "What was delivered: Python code, a JSON object, a web page, or a token on Base.",
         },
         deliverable: {
-          description: "Submitted code string, JSON object/string, or summary payload.",
+          description:
+            "The work itself: the code, or the JSON object, which may also be written as a text. For a page or a token its address, if target_url or token_address isn't given.",
         },
         required_keys: {
           type: "array",
           items: { type: "string" },
-          description: "Required top-level keys when deliverable_type is 'json_payload'.",
+          description: "For json_payload: keys that must be there, and not be empty.",
         },
         test_assertions: {
           type: "string",
-          description: "Optional Python assertion code appended for 'python_code' mode.",
+          description: "For python_code: lines that run after the code, such as assert f(2) == 4.",
         },
         expected_stdout: {
           type: "string",
-          description: "Optional expected substring in stdout for 'python_code' mode.",
+          description: "For python_code: what must stand in its output.",
         },
         target_url: {
           type: "string",
-          description: "Public HTTPS URL to verify from Sydney physical edge ('url_livecheck').",
+          description: "For url_livecheck: public address of the page.",
         },
         expected_substring: {
           type: "string",
-          description: "Optional expected substring on the live page ('url_livecheck').",
+          description: "For url_livecheck: words that must stand on the page. Capitals and line breaks don't matter.",
         },
         token_address: {
           type: "string",
-          description: "Base ERC-20 address (0x + 40 hex) for 'token_claim' mode.",
+          description: "For token_claim: the token's contract on Base Mainnet (0x and 40 hex digits).",
         },
         allow_high_risk: {
           type: "boolean",
           default: false,
-          description: "Whether CAUTION_HIGH_TAX passes in 'token_claim' mode (default: false).",
+          description: "For token_claim: also approve the verdicts CAUTION and CAUTION_HIGH_TAX (default: false).",
         },
         ...PAYMENT_ARG_PROPS,
       },
@@ -201,8 +199,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "funding_arbitrage_pro",
-    description:
-      "[PAID $0.050 USDC via x402/MPP] Delta-neutral perp funding arbitrage oracle via Sovereign Oracle for 4 venues (Hyperliquid + dYdX v4 + Paradex + Lighter), or 6 with dex_only false (plus Binance + Bybit), exact mark-price basis edge, round-trip fee drag & Ed25519 receipt.",
+    description: `[PAID $0.050 USDC via x402/MPP] Like funding_arb_preview, for Hyperliquid, dYdX, Paradex and Lighter (dex_only false adds Binance and Bybit), with the price gap between the venues and up to 30 spreads, signed. Not advice: rates turn within hours, and a leveraged leg can be liquidated. ${UNTIL_PAID}`,
     inputSchema: {
       type: "object",
       properties: {
@@ -211,26 +208,29 @@ export const TOOL_DEFINITIONS = [
           default: 20,
           minimum: 1,
           maximum: 10000,
-          description: "Minimum annualized gross funding spread APR (%) (default: 20).",
+          description:
+            "The smallest yearly difference to list, in per cent. Despite the name it is gross: fees are not taken off (default: 20).",
         },
         min_volume_usd: {
           type: "number",
           default: 500000,
           minimum: 0,
           maximum: 1000000000,
-          description: "Minimum 24h venue volume floor in USD (default: 500000).",
+          description:
+            "One of the two markets has traded this much in 24 hours, in US dollars, and neither is known to have traded under 15% of it (default: 500000).",
         },
         dex_only: {
           type: "boolean",
           default: true,
-          description: "True = 100% on-chain no-KYC DEXs only; False = include Binance & Bybit (default: true).",
+          description:
+            "true: only the four venues that ask for no identity papers. false: Binance and Bybit too (default: true).",
         },
         max_results: {
           type: "integer",
           default: 15,
           minimum: 1,
           maximum: 30,
-          description: "Maximum ranked opportunities to return (1-30, default: 15).",
+          description: "The most spreads to list (1-30, default: 15).",
         },
         ...PAYMENT_ARG_PROPS,
       },
@@ -239,8 +239,7 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "seller_arbitrage_audit",
-    description:
-      "[PAID $0.025 USDC via x402/MPP] Multi-seller x402 & Tempo MPP routing oracle via Sovereign Oracle: benchmarks 1-5 competing paid endpoints in parallel for 402 compliance, live USDC/pathUSD pricing, latency, Bazaar schema & Sybil payTo clustering with Ed25519 receipt.",
+    description: `[PAID $0.025 USDC via x402/MPP] Compares 1 to 5 paid endpoints (x402 or Tempo MPP) side by side: prices, receiving wallets, answer time and faults of each offer, and the cheapest one that passes, signed. Wallets that are paid by several hosts are listed. It compares offers, not the quality of what is sold. ${UNTIL_PAID}`,
     inputSchema: {
       type: "object",
       required: ["urls"],
@@ -250,19 +249,19 @@ export const TOOL_DEFINITIONS = [
           minItems: 1,
           maxItems: 5,
           items: { type: "string" },
-          description: "1 to 5 candidate public HTTPS x402/MPP endpoint URLs to audit in parallel.",
+          description: "Public addresses of the paid endpoints (1 to 5).",
         },
         method: {
           type: "string",
           enum: ["GET", "POST"],
           default: "POST",
-          description: "HTTP method used to probe candidate endpoints (default: POST).",
+          description: "How to ask them. POST sends an empty JSON object (default: POST).",
         },
         expected_max_usd: {
           type: "number",
           minimum: 0,
           maximum: 1000,
-          description: "Optional maximum acceptable price per call in USD.",
+          description: "The most that one call may cost, in US dollars. A dearer offer fails.",
         },
         ...PAYMENT_ARG_PROPS,
       },
@@ -271,22 +270,21 @@ export const TOOL_DEFINITIONS = [
   },
   {
     name: "verify_code_sandbox",
-    description:
-      "[PAID $0.010 USDC via x402/MPP] Isolated deterministic Python 3 sandbox verification via Sovereign Oracle returning stdout, stderr, exit_code, execution_ms, SHA-256 & Ed25519 receipt.",
+    description: `[PAID $0.010 USDC via x402/MPP] Runs a short Python 3 program on the paid server and returns what it printed and its exit code, signed. The program has no files, no network and no other programs, at most 10 seconds and 256 MB, and can import only modules such as math, json, re, hashlib, datetime and statistics. ${UNTIL_PAID}`,
     inputSchema: {
       type: "object",
       required: ["code"],
       properties: {
         code: {
           type: "string",
-          description: "Pure Python 3 snippet or assertion script to run inside the isolated sandbox.",
+          description: "The program, in Python 3. What it prints is the answer.",
         },
         timeout_sec: {
           type: "integer",
           default: 3,
           minimum: 1,
           maximum: 10,
-          description: "Sandbox timeout in seconds (1-10, default: 3).",
+          description: "Stop it after this many seconds (1-10, default: 3).",
         },
         ...PAYMENT_ARG_PROPS,
       },
@@ -318,32 +316,33 @@ export const PAID_ROUTE_MAP = {
   },
 };
 
-/* ------------------------- Symbol Helper ------------------------- */
+/* ------------------------- Free tool 1: funding_arb_preview ------------------------- */
 
+const VENUE_SUFFIX = /(?<=.)-(USDT?-PERP|USDT?|PERP)$|(?<=.)USDT$|(?<=...)USD$/;
+const SCALED_NAME = /^(k|1000000|10000|1000)([A-Z0-9]+)$/;
+
+/**
+ * The coin that a venue's market is about, and how many coins its price is for.
+ * Only a small k means a thousand (kPEPE). A capital K belongs to the name (KITE, KORU).
+ */
 export function normalizeSymbol(rawSymbol) {
-  let s = String(rawSymbol || "").toUpperCase().trim();
-  const suffixes = ["-USD-PERP", "-USDT-PERP", "-PERP", "-USD", "-USDT", "USDT", "USD"];
-  for (const suffix of suffixes) {
-    if (s.endsWith(suffix) && s.length > suffix.length + 1) {
-      s = s.slice(0, -suffix.length);
-      break;
-    }
-  }
-  s = s.replace(/[-/]/g, "");
-  const match = SCALE_PREFIX_RE.exec(s);
-  if (match) {
-    const [, prefix, rest] = match;
-    if (prefix === "K" && rest.length >= 3 && !K_TICKER_EXCEPTIONS.has(s)) {
-      return { coin: rest, scale: 1000 };
-    }
-    if (/^\d+$/.test(prefix)) {
-      return { coin: rest, scale: Number(prefix) };
-    }
-  }
-  return { coin: s, scale: 1 };
+  const name = String(rawSymbol ?? "").trim().replace(VENUE_SUFFIX, "");
+  const [, units, coin] = SCALED_NAME.exec(name) ?? [];
+  if (coin) return { coin, scale: units === "k" ? 1000 : Number(units) };
+  return { coin: name.replace(/[-/]/g, "").toUpperCase(), scale: 1 };
 }
 
-/* ------------------------- FREE TOOL 1: funding_arb_preview ------------------------- */
+/** Fees for one order in basis points: each venue's lowest tier, in its own documentation. */
+const FEES_READ_ON = "25 December 2026";
+const FEES_BPS = {
+  hyperliquid: { maker: 1.5, taker: 4.5 },
+  lighter: { maker: 0, taker: 0 },
+};
+
+/** A coin doesn't cost 10% more on another venue. Those are two coins with one name. */
+const MOST_PRICE_RATIO = 1.1;
+
+const round = (number, digits) => Number(number.toFixed(digits));
 
 /** A number that a venue gave, also as text. null when it gave none: an unknown rate is not 0. */
 function readNumber(value) {
@@ -351,83 +350,104 @@ function readNumber(value) {
   return Number.isFinite(number) ? number : null;
 }
 
-async function fetchHyperliquidFunding(url, fetchImpl, timeoutMs) {
+const readList = (value) => (Array.isArray(value) ? value : []);
+
+/** What a venue answers. The time limit covers all of it. */
+async function askVenue(fetchImpl, timeoutMs, url, { headers, ...options } = {}) {
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
     const resp = await fetchImpl(url, {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "User-Agent": USER_AGENT,
-      },
-      body: JSON.stringify({ type: "metaAndAssetCtxs" }),
+      ...options,
+      headers: { ...headers, "User-Agent": USER_AGENT },
       signal: controller.signal,
     });
-    if (!resp.ok) {
-      throw new Error(`Hyperliquid HTTP ${resp.status}`);
-    }
-    const data = await resp.json();
-    const universe = Array.isArray(data?.[0]?.universe) ? data[0].universe : [];
-    const ctxs = Array.isArray(data?.[1]) ? data[1] : [];
-    const out = new Map();
-
-    for (let i = 0; i < Math.min(universe.length, ctxs.length); i += 1) {
-      const meta = universe[i] || {};
-      const ctx = ctxs[i] || {};
-      const rawName = String(meta.name || "");
-      const fr1h = readNumber(ctx.funding);
-      if (!rawName || meta.isDelisted || fr1h === null || !(readNumber(ctx.markPx) > 0)) continue;
-      const vol24h = readNumber(ctx.dayNtlVlm);
-
-      out.set(normalizeSymbol(rawName).coin, {
-        venue: "hyperliquid",
-        raw_symbol: rawName,
-        apr_pct: Number((fr1h * 24 * 365 * 100).toFixed(2)),
-        vol_24h_usd: vol24h === null ? null : Number(vol24h.toFixed(2)),
-        maker_bps: 1.5,
-        taker_bps: 4.5,
-      });
-    }
-    return out;
+    if (!resp.ok) throw new Error(`HTTP ${resp.status}`);
+    return await resp.json();
   } finally {
     clearTimeout(timer);
   }
 }
 
-async function fetchLighterFunding(url, fetchImpl, timeoutMs) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  try {
-    const resp = await fetchImpl(url, {
-      method: "GET",
-      headers: { "User-Agent": USER_AGENT },
-      signal: controller.signal,
-    });
-    if (!resp.ok) {
-      throw new Error(`Lighter HTTP ${resp.status}`);
-    }
-    const data = await resp.json();
-    const rows = Array.isArray(data?.funding_rates) ? data.funding_rates : [];
-    const out = new Map();
+/** Hyperliquid's markets that are open. Its rates are for one hour. */
+async function askHyperliquid(url, ask) {
+  const [about, states] = readList(
+    await ask(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ type: "metaAndAssetCtxs" }),
+    })
+  );
+  const now = readList(states);
+  return readList(about?.universe)
+    .map((market, i) => ({ ...market, ...now[i] }))
+    .filter(({ isDelisted }) => !isDelisted)
+    .map(({ name, funding, markPx, dayNtlVlm }) => ({ name, rate: funding, hours: 1, price: markPx, volume: dayNtlVlm }));
+}
 
-    for (const row of rows) {
-      if (String(row?.exchange || "").toLowerCase() !== "lighter") continue;
-      const rawSym = String(row?.symbol || "");
-      const fr8h = readNumber(row?.rate);
-      if (!rawSym || fr8h === null) continue;
-      out.set(normalizeSymbol(rawSym).coin, {
-        venue: "lighter",
-        raw_symbol: rawSym,
-        apr_pct: Number((fr8h * 3 * 365 * 100).toFixed(2)),
-        maker_bps: 0.0,
-        taker_bps: 0.0,
-      });
-    }
-    return out;
-  } finally {
-    clearTimeout(timer);
+/**
+ * Lighter's markets that are open. Its rates are for eight hours, and stand in one list. Whether a market is open,
+ * what it costs and how much is traded stands in another, at the same place.
+ */
+async function askLighter(url, ask) {
+  const [rates, details] = await Promise.all([ask(url), ask(new URL("orderBookDetails?filter=perp", url).href)]);
+  const open = new Map(
+    readList(details?.order_book_details)
+      .filter((market) => market?.status === "active")
+      .map((market) => [market.market_id, market])
+  );
+  return readList(rates?.funding_rates)
+    .filter((row) => row?.exchange === "lighter" && open.has(row.market_id))
+    .map(({ symbol, rate, market_id: id }) => {
+      const { mark_price: price, daily_quote_token_volume: volume } = open.get(id);
+      return { name: symbol, rate, hours: 8, price, volume };
+    });
+}
+
+/** A venue's markets by coin, without those that miss a rate or a price. The rates are made yearly. */
+function readBook(venue, markets) {
+  const book = new Map();
+  for (const { name, rate, hours, price, volume } of markets) {
+    const { coin, scale } = normalizeSymbol(name);
+    const [ratePerPeriod, coinPrice, vol24h] = [readNumber(rate), readNumber(price) / scale, readNumber(volume)];
+    if (!coin || ratePerPeriod === null || !(coinPrice > 0)) continue;
+    book.set(coin, {
+      venue,
+      symbol: name,
+      apr_pct: round((ratePerPeriod / hours) * 24 * 365 * 100, 2),
+      price: coinPrice,
+      vol_24h_usd: vol24h === null ? null : round(vol24h, 2),
+    });
   }
+  return book;
+}
+
+/** Long where funding is lower and short where it is higher: what that pays, and what it costs. */
+function describeSpread(coin, long, short, grossAprPct) {
+  const hourlyEdgeBps = (grossAprPct / (24 * 365)) * 100;
+  const makerBps = 2 * (FEES_BPS[long.venue].maker + FEES_BPS[short.venue].maker);
+  const takerBps = 2 * (FEES_BPS[long.venue].taker + FEES_BPS[short.venue].taker);
+  return {
+    coin,
+    gross_apr_pct: grossAprPct,
+    hourly_edge_bps: round(hourlyEdgeBps, 3),
+    both_legs_pay: long.apr_pct < 0 && short.apr_pct > 0,
+    long_venue: long.venue,
+    long_symbol: long.symbol,
+    long_apr_pct: long.apr_pct,
+    short_venue: short.venue,
+    short_symbol: short.symbol,
+    short_apr_pct: short.apr_pct,
+    [`${long.venue}_vol_24h_usd`]: long.vol_24h_usd,
+    [`${short.venue}_vol_24h_usd`]: short.vol_24h_usd,
+    roundtrip_fee_bps_maker: round(makerBps, 2),
+    roundtrip_fee_bps_taker: round(takerBps, 2),
+    breakeven_hours_maker: round(makerBps / hourlyEdgeBps, 1),
+    breakeven_hours_taker: round(takerBps / hourlyEdgeBps, 1),
+    est_daily_usd_per_1k_1x: round((grossAprPct / 100 / 365) * 1000, 2),
+    no_kyc_dex_pair: true,
+    action: `LONG ${long.venue} (${long.symbol}) / SHORT ${short.venue} (${short.symbol})`,
+  };
 }
 
 export async function runFundingArbPreview(args = {}, config = {}) {
@@ -441,60 +461,35 @@ export async function runFundingArbPreview(args = {}, config = {}) {
   const lighterUrl = config.lighterUrl || process.env.LIGHTER_FUNDING_URL || DEFAULT_LIGHTER_URL;
   const oracleBaseUrl = (config.oracleBaseUrl || process.env.SOVEREIGN_ORACLE_URL || DEFAULT_ORACLE_BASE_URL).replace(/\/+$/, "");
 
-  const [hlRes, lighterRes] = await Promise.allSettled([
-    fetchHyperliquidFunding(hlUrl, fetchImpl, timeoutMs),
-    fetchLighterFunding(lighterUrl, fetchImpl, timeoutMs),
-  ]);
-
-  const venueStatus = {};
-  const hlBook = hlRes.status === "fulfilled" ? hlRes.value : new Map();
-  venueStatus.hyperliquid = hlRes.status === "fulfilled" ? `ok:${hlBook.size}` : `error:${hlRes.reason?.message || "fetch_failed"}`;
-
-  const lighterBook = lighterRes.status === "fulfilled" ? lighterRes.value : new Map();
-  venueStatus.lighter = lighterRes.status === "fulfilled" ? `ok:${lighterBook.size}` : `error:${lighterRes.reason?.message || "fetch_failed"}`;
+  const ask = (url, options) => askVenue(fetchImpl, timeoutMs, url, options);
+  const venues = ["hyperliquid", "lighter"];
+  const answers = await Promise.allSettled([askHyperliquid(hlUrl, ask), askLighter(lighterUrl, ask)]);
+  const books = answers.map(({ value = [] }, i) => readBook(venues[i], value));
+  const venueStatus = Object.fromEntries(
+    answers.map(({ reason }, i) => [venues[i], reason ? `error:${reason.message}` : `ok:${books[i].size}`])
+  );
+  const silent = venues.filter((_, i) => !books[i].size);
+  const [hlBook, lighterBook] = books;
 
   const opportunities = [];
-  for (const [coin, hl] of hlBook.entries()) {
+  const otherCoins = [];
+  for (const [coin, hl] of hlBook) {
     const lt = lighterBook.get(coin);
     if (!lt) continue;
-    if ((hl.vol_24h_usd ?? 0) < minVolumeUsd) continue; // an unknown volume passes no filter
+    const [long, short] = hl.apr_pct <= lt.apr_pct ? [hl, lt] : [lt, hl];
+    const grossAprPct = round(short.apr_pct - long.apr_pct, 2);
+    const volumeUsd = Math.min(hl.vol_24h_usd ?? 0, lt.vol_24h_usd ?? 0); // an unknown volume passes no filter
+    if (grossAprPct <= 0 || grossAprPct < minAprPct || volumeUsd < minVolumeUsd) continue;
 
-    const [longLeg, shortLeg] = hl.apr_pct <= lt.apr_pct ? [hl, lt] : [lt, hl];
-    const grossAprPct = Number((shortLeg.apr_pct - longLeg.apr_pct).toFixed(2));
-    if (grossAprPct < minAprPct) continue;
-
-    const rtMakerBps = Number((2 * (longLeg.maker_bps + shortLeg.maker_bps)).toFixed(2));
-    const rtTakerBps = Number((2 * (longLeg.taker_bps + shortLeg.taker_bps)).toFixed(2));
-    const hourlyEdgeBps = (grossAprPct / (24 * 365)) * 100;
-    const breakevenMakerH = hourlyEdgeBps > 0 ? Number((rtMakerBps / hourlyEdgeBps).toFixed(1)) : 9999;
-    const breakevenTakerH = hourlyEdgeBps > 0 ? Number((rtTakerBps / hourlyEdgeBps).toFixed(1)) : 9999;
-    const estDaily1k1x = Number(((grossAprPct / 100 / 365) * 1000).toFixed(2));
-    const bothLegsPay = longLeg.apr_pct < 0 && shortLeg.apr_pct > 0;
-
-    opportunities.push({
-      coin,
-      gross_apr_pct: grossAprPct,
-      hourly_edge_bps: Number(hourlyEdgeBps.toFixed(3)),
-      both_legs_pay: bothLegsPay,
-      long_venue: longLeg.venue,
-      long_symbol: longLeg.raw_symbol,
-      long_apr_pct: longLeg.apr_pct,
-      short_venue: shortLeg.venue,
-      short_symbol: shortLeg.raw_symbol,
-      short_apr_pct: shortLeg.apr_pct,
-      hyperliquid_vol_24h_usd: hl.vol_24h_usd,
-      roundtrip_fee_bps_maker: rtMakerBps,
-      roundtrip_fee_bps_taker: rtTakerBps,
-      breakeven_hours_maker: breakevenMakerH,
-      breakeven_hours_taker: breakevenTakerH,
-      est_daily_usd_per_1k_1x: estDaily1k1x,
-      no_kyc_dex_pair: true,
-      action: `LONG ${longLeg.venue} (${longLeg.raw_symbol}) / SHORT ${shortLeg.venue} (${shortLeg.raw_symbol})`,
-    });
+    if (Math.max(hl.price, lt.price) > Math.min(hl.price, lt.price) * MOST_PRICE_RATIO) {
+      otherCoins.push(coin);
+    } else {
+      opportunities.push(describeSpread(coin, long, short, grossAprPct));
+    }
   }
 
   opportunities.sort((a, b) => b.gross_apr_pct - a.gross_apr_pct || a.breakeven_hours_maker - b.breakeven_hours_maker);
-  const scanMs = Number((performance.now() - t0).toFixed(2));
+  const scanMs = round(performance.now() - t0, 2);
   const now = new Date();
 
   return {
@@ -502,23 +497,27 @@ export async function runFundingArbPreview(args = {}, config = {}) {
     tier: "free_preview",
     timestamp_sydney: sydneyTime(now),
     timestamp_utc: now.toISOString(),
-    venues_scanned: ["hyperliquid", "lighter"],
+    venues_scanned: venues,
     venue_status: venueStatus,
+    warning: silent.length
+      ? `No readable market came from ${silent.join(" and ")}, so nothing could be compared. That doesn't mean that there is no spread.`
+      : null,
     filters: { min_apr_pct: minAprPct, min_volume_usd: minVolumeUsd, max_results: maxResults },
     total_matches: opportunities.length,
     top_spreads: opportunities.slice(0, maxResults),
+    same_name_other_price: otherCoins,
     scan_ms: scanMs,
     upgrade_pro: {
       tool: "funding_arbitrage_pro",
       endpoint: `${oracleBaseUrl}/v1/alpha/funding-arbitrage`,
       price_usd: 0.05,
-      adds: "Adds dYdX v4 + Paradex, and Binance + Bybit with dex_only false, mark-price basis edge, up to 30 results, and an Ed25519 cryptographic attestation receipt.",
+      adds: "dYdX and Paradex, and with dex_only false Binance and Bybit; the price gap between the venues; up to 30 spreads; a signed answer.",
     },
-    disclaimer: "Live public DEX funding telemetry only. Funding flips dynamically and leveraged positions carry liquidation risk.",
+    disclaimer: `Not advice. The yearly rates are gross: before slippage, and before the fees listed beside them, which are each venue's lowest tier as published on ${FEES_READ_ON}. Rates change every hour, and a leveraged leg can be liquidated.`,
   };
 }
 
-/* ------------------------- FREE TOOL 2: x402_endpoint_probe ------------------------- */
+/* ------------------------- Free tool 2: x402_endpoint_probe ------------------------- */
 
 export async function runX402EndpointProbe(args = {}, config = {}) {
   const targetUrl = String(args.target_url || "").trim();
@@ -553,16 +552,8 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
   });
   const latencyMs = Number((performance.now() - t0).toFixed(2));
 
-  let bodyJson = null;
-  try {
-    const rawText = await response.text();
-    if (rawText.trim().startsWith("{")) {
-      bodyJson = JSON.parse(rawText);
-    }
-  } catch {
-    bodyJson = null;
-  }
-
+  const bodyText = (await response.text()).trim();
+  const bodyJson = bodyText.startsWith("{") ? decodeBase64Json(bodyText) : undefined;
   const parsedQuote = parseX402Quote(response.headers, bodyJson);
   const hasOffer = parsedQuote.x402_compliant || parsedQuote.mpp_challenges.some(Boolean);
 
@@ -653,12 +644,12 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
       tool: "seller_arbitrage_audit",
       endpoint: `${oracleBaseUrl}/v1/x402/seller-arbitrage-audit`,
       price_usd: 0.025,
-      adds: "Benchmarks up to 5 competing sellers in parallel with Sybil payTo clustering detection and an Ed25519-signed routing verdict.",
+      adds: "Up to 5 sellers side by side, the cheapest offer that passes, the wallets that are paid by several of them, and a signed answer.",
     },
   };
 }
 
-/* ------------------------- 5 PAID PRO TOOLS ROUTER ------------------------- */
+/* ------------------------- The 5 paid tools ------------------------- */
 
 const HOW_TO_PAY = {
   x402: {
@@ -671,8 +662,12 @@ const HOW_TO_PAY = {
   },
 };
 
-const AFTER_SENDING =
-  "The credential was sent, so the payment may have been taken. Check the wallet or the seller's receipt before you sign another one.";
+const MAYBE_TAKEN = "The credential was sent, so the payment may have been taken.";
+const CHECK_FIRST = "Check the wallet or the seller's receipt before you sign another one.";
+const AFTER_SENDING = `${MAYBE_TAKEN} ${CHECK_FIRST}`;
+const ANSWER_LOST =
+  `${MAYBE_TAKEN} Call this tool once more with the same arguments and the same credential: ` +
+  `a credential pays only once, and this may bring the answer. ${CHECK_FIRST}`;
 
 const WHILE_UNAVAILABLE =
   "No payment was sent. Do not sign one until this tool answers payment_required again. The free tools funding_arb_preview and x402_endpoint_probe work without this server.";
@@ -761,6 +756,7 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   const limitUsd = priceLimitUsd(route.listedPriceUsd, config);
   const fetchImpl = config.fetchImpl || globalThis.fetch;
   const timeoutMs = config.timeoutMs || 20000;
+  const paidTimeoutMs = config.paidTimeoutMs || 120000; // the work and the payment may take the server over a minute
 
   const body = JSON.stringify(stripPaymentArgs(args));
   const headers = {
@@ -840,15 +836,15 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   const sent = { credential_sent: true, ...prices };
   let paid;
   try {
-    paid = await postOnce(fetchImpl, endpointUrl, { ...headers, ...credential.headers }, body, timeoutMs);
+    paid = await postOnce(fetchImpl, endpointUrl, { ...headers, ...credential.headers }, body, paidTimeoutMs);
   } catch (err) {
-    return outcome("payment_unconfirmed", null, { ...sent, error: noAnswerReason(err, timeoutMs), next_step: AFTER_SENDING });
+    return outcome("payment_unconfirmed", null, { ...sent, error: noAnswerReason(err, paidTimeoutMs), next_step: ANSWER_LOST });
   }
   if (paid.status === 402) {
     return outcome("payment_refused", paid, { ...sent, error: paid.body, next_step: AFTER_SENDING });
   }
   if (!paid.ok) {
-    return outcome("upstream_error", paid, { ...sent, error: paid.body, next_step: AFTER_SENDING });
+    return outcome("upstream_error", paid, { ...sent, error: paid.body, next_step: ANSWER_LOST });
   }
   const receipt =
     paid.headers.get("payment-response") ||

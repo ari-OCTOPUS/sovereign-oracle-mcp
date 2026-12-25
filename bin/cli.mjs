@@ -3,10 +3,10 @@
  * CLI entrypoint for sovereign-oracle-mcp
  *
  * Usage:
- *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0               # Start MCP JSON-RPC 2.0 server over stdio
- *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0 --list-tools  # Print registered tools & pricing
- *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0 --version     # Print version
- *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0 --help        # Print help
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0               # Start MCP JSON-RPC 2.0 server over stdio
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0 --list-tools  # Print registered tools & pricing
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0 --version     # Print version
+ *   npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0 --help        # Print help
  */
 
 import { createMcpServer } from "../src/mcp_server.mjs";
@@ -42,7 +42,7 @@ ENVIRONMENT VARIABLES:
   SOVEREIGN_STOP_FILE              Full path of a stop file. While it exists, no tool sends anything
   SOVEREIGN_ALLOW_PRIVATE_URLS     1 lets the probe tool reach private addresses (for tests only)
   HYPERLIQUID_API_URL              Override Hyperliquid info API URL
-  LIGHTER_FUNDING_URL              Override Lighter funding-rates API URL
+  LIGHTER_FUNDING_URL              Override Lighter funding-rates API URL (orderBookDetails is asked beside it)
 `;
   process.stdout.write(helpText);
   process.exit(0);

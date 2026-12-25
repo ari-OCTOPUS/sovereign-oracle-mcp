@@ -1,10 +1,10 @@
 # sovereign-oracle-mcp
 
-> **Zero-dependency MCP server & OpenClaw skill** for live no-KYC perp funding arbitrage, x402 / Tempo MPP endpoint compliance probing, Base ERC-20 rug/LP forensics, ERC-8183 escrow evaluation, and Ed25519-attested Python sandbox verification.
+> An MCP server without dependencies, and an OpenClaw skill. Two free tools compare funding rates of perpetual futures, and check what a paid x402 or Tempo MPP endpoint asks for. Five paid tools look at Base tokens, delivered work, funding rates on up to six venues, competing sellers, and short Python programs.
 
-- **0 external npm dependencies** — pure Node.js ESM (`>=18.18.0`), instant cold start via `npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0`.
-- **2 FREE Hook Tools** (zero signup, zero API key, zero payment) so any developer or agent gets immediate value on install.
-- **5 Paid Pro Tools** that call the server at `https://x402.master-painting.com` over x402 v2 and Tempo MPP. A paid tool asks for the live price first and sends your payment credential only when the price is within the limit.
+- **No dependencies**: plain Node.js (`>=18.18.0`), started with `npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0`.
+- **2 free tools** that need no account, no key and no payment.
+- **5 paid tools** that call the server at `https://x402.master-painting.com` over x402 v2 and Tempo MPP. A paid tool asks for the live price first and sends your payment credential only when the price is within the limit.
 - **SSRF-hardened** probe that reaches only public addresses: no loopback, cloud metadata (`169.254.169.254`), RFC 1918 or IPv6 ULA/Fly 6PN. It connects to exactly the address that it checked, and it follows up to three redirects, each checked in the same way.
 
 > **The paid server is off at the moment** (last checked on 25 December 2026), so the five paid tools don't work now. The two free tools don't need it. To see whether it is back, call a paid tool without a payment credential, which costs nothing: `payment_required` means that it is up, `server_unavailable` that it is not.
@@ -15,13 +15,15 @@
 
 | Tool | Pricing | What It Does |
 |---|---|---|
-| `funding_arb_preview` | **FREE** | Queries live public **Hyperliquid** (1h) + **Lighter** (0-fee DEX, 8h) funding rates and ranks top no-KYC delta-neutral spreads with fee drag & breakeven hours. |
-| `x402_endpoint_probe` | **FREE** | Probes any public URL for HTTP `402`, decodes `PAYMENT-REQUIRED` / `X-PAYMENT-REQUIRED` base64 JSON, parses `WWW-Authenticate: Payment` (MPP), compares every offered price with your cap, and checks `/.well-known` discovery cards. |
-| `rug_liquidity_forensics` | **$0.035 USDC** | `POST /v1/base/rug-liquidity-forensics` — Honeypot.is buy/sell sim + GoPlus taxes/LP locks/owner checks + DexScreener depth + Base RPC bytecode + Ed25519 receipt. |
-| `erc8183_evaluate_deliverable` | **$0.050 USDC** | `POST /v1/erc8183/evaluate-deliverable` — Independent ERC-8183 / Virtuals ACP deliverable evaluator (Python assertions, required JSON keys, Sydney edge URL livecheck, Base token claim) with Ed25519 `APPROVE`/`REJECT` receipt. |
-| `funding_arbitrage_pro` | **$0.050 USDC** | `POST /v1/alpha/funding-arbitrage` — Scanner for 4 venues (Hyperliquid, dYdX v4, Paradex, Lighter), or 6 with `dex_only: false` (plus Binance and Bybit), with mark-price basis edge & Ed25519 receipt. |
-| `seller_arbitrage_audit` | **$0.025 USDC** | `POST /v1/x402/seller-arbitrage-audit` — Benchmarks 1–5 competing x402/MPP sellers in parallel for price, latency, Bazaar schema & Sybil `payTo` clustering. |
-| `verify_code_sandbox` | **$0.010 USDC** | `POST /v1/verify-code` — Isolated deterministic Python 3 verification sandbox returning stdout, exit code, SHA-256 & Ed25519 receipt. |
+| `funding_arb_preview` | **FREE** | Compares the funding rates of the same coin on **Hyperliquid** and **Lighter**, made yearly: where to be long and where short, the gross difference, the published fees, and the hours until they are earned back. |
+| `x402_endpoint_probe` | **FREE** | Asks any public URL for its price, without paying. Reads `PAYMENT-REQUIRED` and `X-PAYMENT-REQUIRED`, the body, and `WWW-Authenticate: Payment` (MPP), compares every offered price with your cap, and looks for the `/.well-known` discovery pages. |
+| `rug_liquidity_forensics` | **$0.035 USDC** | `POST /v1/base/rug-liquidity-forensics` — Can this Base token be sold again, and at what cost? Compares Honeypot.is, GoPlus, DexScreener and the contract's code. |
+| `erc8183_evaluate_deliverable` | **$0.050 USDC** | `POST /v1/erc8183/evaluate-deliverable` — Checks an agent's work against rules that you give: Python assertions, required JSON keys, words on a web page, or a Base token check. `APPROVE` or `REJECT`, for escrow after ERC-8183 or Virtuals ACP. |
+| `funding_arbitrage_pro` | **$0.050 USDC** | `POST /v1/alpha/funding-arbitrage` — The same comparison for 4 venues (Hyperliquid, dYdX, Paradex, Lighter), or 6 with `dex_only: false` (plus Binance and Bybit), with the price gap between them. |
+| `seller_arbitrage_audit` | **$0.025 USDC** | `POST /v1/x402/seller-arbitrage-audit` — Compares 1–5 paid endpoints side by side: prices, receiving wallets, answer time and faults of each offer. |
+| `verify_code_sandbox` | **$0.010 USDC** | `POST /v1/verify-code` — Runs a short Python 3 program without files or network, and returns what it printed and its exit code. |
+
+The paid server signs its answers. `data.attestation` holds an Ed25519 signature over `data.result`: it shows that this server gave the answer, not that the answer is right.
 
 Every argument is checked against the tool's `inputSchema` before anything is sent. A wrong type, a value out of range or an unknown name is an error. `null` counts as left out.
 
@@ -42,24 +44,32 @@ A server can offer several ways to pay. `prices_usd` holds the price of each in 
 | `risk_flags` | Meaning |
 |---|---|
 | `price_exceeds_expected_max` | At least one way to pay costs more than `expected_max_usd`. |
-| `price_unreadable` | You gave `expected_max_usd`, and at least one way to pay has a price that can't be read in US dollars. |
+| `price_unreadable` | You gave `expected_max_usd`, and at least one way to pay has a price that can't be read in US dollars, or a payment header or the JSON body can't be read at all. |
 | `plain_http` | The address, or a redirect on the way to it, uses `http://`, so others can read and change the offer. |
 | `missing_or_invalid_payment_challenge` | The answer is `402`, but it holds neither a complete x402 offer nor an MPP challenge that can be read. |
 | `missing_bazaar_extension` | The x402 offer has no `bazaar` extension, the part that describes the tool's input and output. |
 | `non_402_status_…` | The address didn't ask for payment. The flag ends with the HTTP status that came instead. |
 
+### What the preview lists
+
+`funding_arb_preview` lists a coin only when both markets are open, have a rate and a price, and have each traded `min_volume_usd` in the last 24 hours. Hyperliquid gives its rates for one hour and Lighter's list for eight, so both are made yearly, without compounding.
+
+- Two prices more than 10% apart count as two coins with one name. The name then stands in `same_name_other_price`, not among the spreads.
+- When a venue gives nothing to compare, `warning` says so. An empty list then doesn't mean that there is no spread.
+- The yearly difference is gross. The fees stand beside it; slippage and the price gap between the venues don't.
+
 ---
 
 ## 1-Click & Copy-Paste Setup
 
-Every command below names one version (`#v1.2.0`). A newer version runs only after you change the number yourself. A tag can be moved, so for code that can never change, put a full commit hash in place of `v1.2.0` (needs npm 11 or later).
+Every command below names one version (`#v1.3.0`). A newer version runs only after you change the number yourself. A tag can be moved, so for code that can never change, put a full commit hash in place of `v1.3.0` (needs npm 11 or later).
 
 Since version 12, npm fetches a package from Git only when the command allows it with `--allow-git=all`. This package has no dependencies, so nothing else is fetched.
 
 ### 1. Claude Code (CLI)
 
 ```bash
-claude mcp add sovereign-oracle -- npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0
+claude mcp add sovereign-oracle -- npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0
 ```
 
 With an optional agent payment header pre-configured:
@@ -68,7 +78,7 @@ With an optional agent payment header pre-configured:
 claude mcp add sovereign-oracle \
   -e SOVEREIGN_ORACLE_URL=https://x402.master-painting.com \
   -e SOVEREIGN_PAYMENT_HEADER="YOUR_SIGNED_X402_BASE64_PAYLOAD" \
-  -- npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0
+  -- npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0
 ```
 
 ### 2. Cursor (`~/.cursor/mcp.json` or `.cursor/mcp.json`)
@@ -78,7 +88,7 @@ claude mcp add sovereign-oracle \
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0"],
+      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0"],
       "env": {
         "SOVEREIGN_ORACLE_URL": "https://x402.master-painting.com"
       }
@@ -97,7 +107,7 @@ claude mcp add sovereign-oracle \
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0"],
+      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0"],
       "env": {
         "SOVEREIGN_ORACLE_URL": "https://x402.master-painting.com"
       }
@@ -111,7 +121,7 @@ claude mcp add sovereign-oracle \
 - **Name:** `sovereign-oracle`
 - **Type:** `stdio`
 - **Command:** `npx`
-- **Arguments:** `["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0"]`
+- **Arguments:** `["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0"]`
 - **Environment:** `SOVEREIGN_ORACLE_URL=https://x402.master-painting.com`
 
 ### 5. OpenClaw / ClawHub
@@ -130,7 +140,7 @@ And register the stdio MCP backend in your OpenClaw MCP config:
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.2.0"]
+      "args": ["-y", "--allow-git=all", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.3.0"]
     }
   }
 }
@@ -157,6 +167,7 @@ To pay for a call, give one credential, either in the environment or in the tool
 - **One credential.** Two credentials for one call are refused. A payment argument, even an empty one, switches the credentials from the environment off for that call.
 - **Encrypted, one server.** The credential goes only to `SOVEREIGN_ORACLE_URL`, which must be `https://` (plain `http://` works only for this machine). Redirects are not followed.
 - **Not in the chat.** The credential is taken out of the tool's answer, even when it is malformed or when the server sends it back unchanged.
+- **Time.** The price must come within 20 seconds. For an answer that is paid for, the tool waits two minutes.
 
 | `status` | Meaning | `credential_sent` |
 |---|---|---|
@@ -166,8 +177,9 @@ To pay for a call, give one credential, either in the environment or in the tool
 | `completed_unpaid` | The server answered without asking for payment. | `false` |
 | `settled` | Paid: the server's receipt says so. The result is in `data`. | `true` |
 | `completed_unconfirmed` | The result is in `data`, but no receipt confirms the payment. It may have been taken: check before you sign another one. | `true` |
-| `payment_refused`, `payment_unconfirmed` | The credential was sent, but there is no result. The payment may have been taken: check before you sign another one. | `true` |
-| `upstream_error` | The server answered with an error or a redirect. When `credential_sent` is `true`, check before you sign another one. | either |
+| `payment_refused` | The credential was sent, and the server asked for payment again. There is no result. Check before you sign another one. | `true` |
+| `payment_unconfirmed` | The credential was sent, but no full answer came. The payment may have been taken. Make the same call once more with the same credential: it pays only once, and this may bring the answer. Check before you sign another one. | `true` |
+| `upstream_error` | The server answered with an error or a redirect. When `credential_sent` is `true`, do the same as after `payment_unconfirmed`. | either |
 
 ---
 
@@ -180,7 +192,7 @@ To pay for a call, give one credential, either in the environment or in the tool
 | `SOVEREIGN_MAX_PRICE_USD` | The most one paid call may cost, in US dollars, such as `0.05`. |
 | `SOVEREIGN_STOP_FILE` | Full path of a stop file. While that file exists, no tool sends anything. If its folder can't be read, the tools stop as well. |
 | `SOVEREIGN_ALLOW_PRIVATE_URLS` | `1` lets the probe tool reach private addresses. For tests only. |
-| `HYPERLIQUID_API_URL`, `LIGHTER_FUNDING_URL` | Other addresses for the two public market APIs. |
+| `HYPERLIQUID_API_URL`, `LIGHTER_FUNDING_URL` | Other addresses for the two public market APIs. Lighter's list of markets, `orderBookDetails`, is asked at the same place as its `funding-rates`. |
 
 [`satellite.json`](./satellite.json) holds the same facts for a program that runs this module: how to start, stop and check it, which hosts it contacts, and which settings are secret.
 
@@ -208,8 +220,8 @@ Claude Code / Cursor / Claude Desktop / LobeHub / OpenClaw
                     │  MCP JSON-RPC 2.0 (stdio)
                     ▼
           sovereign-oracle-mcp (zero-dep Node ESM)
-            ├── FREE: funding_arb_preview ──► Hyperliquid + Lighter Public APIs
-            ├── FREE: x402_endpoint_probe ──► SSRF-Hardened Live 402 Prober
+            ├── FREE: funding_arb_preview ──► public APIs of Hyperliquid and Lighter
+            ├── FREE: x402_endpoint_probe ──► the public address that you name
             └── PAID (price first, then x402 / MPP within the limit)
                       └──► https://x402.master-painting.com
                              ├── /v1/base/rug-liquidity-forensics  ($0.035)
@@ -218,6 +230,15 @@ Claude Code / Cursor / Claude Desktop / LobeHub / OpenClaw
                              ├── /v1/x402/seller-arbitrage-audit   ($0.025)
                              └── /v1/verify-code                   ($0.010)
 ```
+
+## Changes in 1.3.0
+
+- `x402_endpoint_probe` reads every payment header: `PAYMENT-REQUIRED` and `X-PAYMENT-REQUIRED`, also when one is sent twice. Before, it read only the first, so a price above your cap in a second header could get `PASS`. A payment header or a JSON body that can't be read counts as an unknown price, which never gets `PASS` with a cap. The paid tools read the headers in the same way.
+- `funding_arb_preview` no longer lists spreads that nobody can earn: in markets that Lighter has closed, between two coins that only share a name (new: `same_name_other_price`), and between equal rates. `min_volume_usd` holds for both markets; before, it held only for Hyperliquid's. New: `lighter_vol_24h_usd`, and a `warning` when a venue gives nothing to compare.
+- Only a small `k` in a market's name means a thousand. Before, coins such as KITE lost their K.
+- For an answer that is paid for, the tools wait two minutes. Before, they gave up after 20 seconds, although the server may need longer. When no answer comes, `next_step` says how to ask for it without a second payment.
+- The descriptions of the tools say what they do, and no more.
+- For code that imports `./tools`: `timeoutMs` limits only the price question of a paid tool, and `paidTimeoutMs` the paid call. `parseX402Quote` also returns `header_offers`.
 
 ## Changes in 1.2.0
 

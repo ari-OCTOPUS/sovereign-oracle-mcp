@@ -198,5 +198,5 @@ test("requests name this module and its public repository, not a business", asyn
       `sovereign-oracle-mcp/${PACKAGE_VERSION} (+https://github.com/ari-OCTOPUS/sovereign-oracle-mcp)`
     );
   }
-  assert.equal(markets.requests.length, 2);
+  assert.equal(markets.requests.length, 3); // Lighter has two lists
 });

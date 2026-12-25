@@ -81,19 +81,33 @@ async function startMockServer() {
         const lighterResp = {
           funding_rates: [
             // ETH on Lighter: -0.0002 / 8h -> -21.9% APR => spread vs HL = 87.6 - (-21.9) = 109.5% APR (both legs pay!)
-            { exchange: "lighter", symbol: "ETH", rate: "-0.0002" },
+            { market_id: 0, exchange: "lighter", symbol: "ETH", rate: "-0.0002" },
             // Non-lighter row must be ignored
-            { exchange: "binance", symbol: "ETH", rate: "0.01" },
+            { market_id: 0, exchange: "binance", symbol: "ETH", rate: "0.01" },
             // PEPE on Lighter: +0.0004 / 8h -> +43.8% APR => spread vs HL (-43.8%) = 87.6% APR
-            { exchange: "lighter", symbol: "1000PEPE", rate: "0.0004" },
+            { market_id: 4, exchange: "lighter", symbol: "1000PEPE", rate: "0.0004" },
             // ILLIQ on Lighter: huge rate but filtered by HL volume
-            { exchange: "lighter", symbol: "ILLIQ", rate: "-0.005" },
+            { market_id: 90, exchange: "lighter", symbol: "ILLIQ", rate: "-0.005" },
             // SOL on Lighter: +0.00008 / 8h -> +8.76% APR => 0% spread (filtered out)
-            { exchange: "lighter", symbol: "SOL", rate: "0.00008" },
+            { market_id: 2, exchange: "lighter", symbol: "SOL", rate: "0.00008" },
           ],
         };
         res.writeHead(200, { "Content-Type": "application/json" });
         res.end(JSON.stringify(lighterResp));
+        return;
+      }
+
+      // Mock Lighter orderBookDetails: which markets are open, and what they cost
+      if (req.url === "/mock/orderBookDetails?filter=perp" && req.method === "GET") {
+        const prices = { 0: "3201.0", 4: "12.51", 90: "1.0", 2: "180.1" };
+        const markets = Object.entries(prices).map(([id, mark_price]) => ({
+          market_id: Number(id),
+          status: "active",
+          mark_price,
+          daily_quote_token_volume: 50000000,
+        }));
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ order_book_details: markets }));
         return;
       }
 
