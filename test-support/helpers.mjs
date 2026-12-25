@@ -4,6 +4,7 @@
  */
 import http from "node:http";
 import { spawn } from "node:child_process";
+import { readFileSync, readdirSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const CLI = fileURLToPath(new URL("../bin/cli.mjs", import.meta.url));
@@ -33,10 +34,24 @@ export const quote402 = (accepts, headers = {}) => ({
   body: { error: "Payment Required" },
 });
 
+/** What a receipt of each kind says when the payment went through. The transactions are made up. */
+export const X402_RECEIPT = {
+  success: true,
+  transaction: `0x${"77".repeat(32)}`,
+  network: "eip155:8453",
+  payer: "0x2222222222222222222222222222222222222222",
+};
+export const MPP_RECEIPT = {
+  status: "success",
+  method: "tempo",
+  reference: `0x${"88".repeat(32)}`,
+  timestamp: "2026-01-01T00:00:00Z",
+};
+
 /** The answer of a server that took the payment. */
-export const paid200 = (body = { ok: true }) => ({
+export const paid200 = (body = { ok: true }, headers = { "PAYMENT-RESPONSE": base64(X402_RECEIPT) }) => ({
   status: 200,
-  headers: { "PAYMENT-RESPONSE": "made-up-receipt" },
+  headers,
   body,
 });
 
@@ -58,6 +73,17 @@ export const signedPayment = (value, over = {}) => ({
   ...over,
 });
 
+/** The text of every program file. */
+export const allCode = () =>
+  ["src/", "bin/"]
+    .map((folder) => new URL(`../${folder}`, import.meta.url))
+    .flatMap((folder) => readdirSync(folder).map((file) => readFileSync(new URL(file, folder), "utf8")))
+    .join("\n");
+
+/** The names of all environment variables that the code reads. */
+export const settingsInCode = () =>
+  new Set([...allCode().matchAll(/(?:process\.env\.|variable: ")([A-Z_]+)/g)].map(([, name]) => name));
+
 const hasCredential = (request) =>
   Boolean(request.headers["x-payment"] || request.headers["payment-signature"] || request.headers.authorization);
 
@@ -78,6 +104,7 @@ export async function serve(t, reply) {
         method: req.method,
         url: req.url,
         headers: req.headers,
+        text,
         body: text ? JSON.parse(text) : null,
       };
       request.paid = hasCredential(request);

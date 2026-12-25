@@ -13,29 +13,31 @@
  *   7. verify_code_sandbox      — POST /v1/verify-code ($0.010 USDC)
  */
 
-import dns from "node:dns/promises";
-import net from "node:net";
+import { createHash } from "node:crypto";
 
+import { checkArguments } from "./arguments.mjs";
 import { refuseIfStopped, sydneyTime } from "./host.mjs";
 import {
+  isPaymentReceipt,
   livePricesUsd,
+  offeredPricesUsd,
   paidEndpointUrl,
   parseX402Quote,
   priceLimitUsd,
   selectCredential,
   signedAmountUsd,
 } from "./payments.mjs";
+import { safeFetch } from "./public_fetch.mjs";
 
 export { decodeBase64Json, parseWwwAuthenticatePayment, parseX402Quote } from "./payments.mjs";
+export { assertPublicUrl, isPrivateOrReservedIp, safeFetch } from "./public_fetch.mjs";
 
-export const PACKAGE_VERSION = "1.1.0";
+export const PACKAGE_VERSION = "1.2.0";
 export const DEFAULT_ORACLE_BASE_URL = "https://x402.master-painting.com";
 export const DEFAULT_HYPERLIQUID_URL = "https://api.hyperliquid.xyz/info";
 export const DEFAULT_LIGHTER_URL = "https://mainnet.zklighter.elliot.ai/api/v1/funding-rates";
 
 const USER_AGENT = `sovereign-oracle-mcp/${PACKAGE_VERSION} (+https://github.com/ari-OCTOPUS/sovereign-oracle-mcp)`;
-const SYBIL_HOSTS = new Set(["centralcity.ai", "www.centralcity.ai"]);
-const MAX_REDIRECT_HOPS = 3;
 
 const SCALE_PREFIX_RE = /^(1000000|10000|1000|K)([A-Z0-9]+)$/;
 const K_TICKER_EXCEPTIONS = new Set([
@@ -92,7 +94,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "x402_endpoint_probe",
     description:
-      "[FREE] SSRF-hardened probe for any public HTTP/HTTPS x402 or Tempo MPP endpoint. Checks HTTP 402 response, decodes PAYMENT-REQUIRED / X-PAYMENT-REQUIRED base64 quote, inspects WWW-Authenticate: Payment (MPP) challenges, and checks /.well-known agent discovery manifests.",
+      "[FREE] SSRF-hardened probe for any public HTTP/HTTPS x402 or Tempo MPP endpoint. Checks HTTP 402 response, decodes PAYMENT-REQUIRED / X-PAYMENT-REQUIRED base64 quote, inspects WWW-Authenticate: Payment (MPP) challenges, compares every offered price with expected_max_usd, and checks /.well-known agent discovery manifests. trust_verdict is about the offer, not about who the seller is.",
     inputSchema: {
       type: "object",
       required: ["target_url"],
@@ -111,12 +113,12 @@ export const TOOL_DEFINITIONS = [
           type: "number",
           minimum: 0,
           maximum: 1000,
-          description: "Optional max expected price in USD; flags a warning if the live 402 quote exceeds this cap.",
+          description: "The most you would pay for one call, in US dollars. FAIL when any offered price is higher, and never PASS when one can't be read. Always give it before you pay.",
         },
         check_well_known: {
           type: "boolean",
           default: true,
-          description: "Also check /.well-known/agent-card.json, mcp/server-card.json, and agent-registration.json (default: true).",
+          description: "Also check /.well-known/agent-card.json, mcp/server-card.json, agent-registration.json and x402 (default: true).",
         },
       },
       additionalProperties: false,
@@ -145,7 +147,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "erc8183_evaluate_deliverable",
     description:
-      "[PAID $0.050 USDC via x402/MPP] Independent ERC-8183 & Virtuals ACP escrow deliverable evaluator via Sovereign Oracle (Python sandbox assertions, JSON schema validation, Sydney physical-edge URL livecheck, or Base token claim) with Ed25519 APPROVE/REJECT receipt.",
+      "[PAID $0.050 USDC via x402/MPP] Independent ERC-8183 & Virtuals ACP escrow deliverable evaluator via Sovereign Oracle (Python sandbox assertions, required JSON keys, Sydney physical-edge URL livecheck, or Base token claim) with Ed25519 APPROVE/REJECT receipt.",
     inputSchema: {
       type: "object",
       required: ["deliverable_type"],
@@ -200,7 +202,7 @@ export const TOOL_DEFINITIONS = [
   {
     name: "funding_arbitrage_pro",
     description:
-      "[PAID $0.050 USDC via x402/MPP] Full 6-venue delta-neutral perp funding arbitrage oracle via Sovereign Oracle (Hyperliquid + dYdX v4 + Paradex + Lighter + optional Binance/Bybit), exact mark-price basis edge, round-trip fee drag & Ed25519 receipt.",
+      "[PAID $0.050 USDC via x402/MPP] Delta-neutral perp funding arbitrage oracle via Sovereign Oracle for 4 venues (Hyperliquid + dYdX v4 + Paradex + Lighter), or 6 with dex_only false (plus Binance + Bybit), exact mark-price basis edge, round-trip fee drag & Ed25519 receipt.",
     inputSchema: {
       type: "object",
       properties: {
@@ -316,7 +318,7 @@ export const PAID_ROUTE_MAP = {
   },
 };
 
-/* ------------------------- Symbol & IP Helpers ------------------------- */
+/* ------------------------- Symbol Helper ------------------------- */
 
 export function normalizeSymbol(rawSymbol) {
   let s = String(rawSymbol || "").toUpperCase().trim();
@@ -341,181 +343,13 @@ export function normalizeSymbol(rawSymbol) {
   return { coin: s, scale: 1 };
 }
 
-export function isPrivateOrReservedIp(rawIp) {
-  const cleaned = String(rawIp || "").split("%")[0].trim().toLowerCase();
-  const version = net.isIP(cleaned);
-  if (version === 4) {
-    const parts = cleaned.split(".").map(Number);
-    if (parts.length !== 4 || parts.some((n) => Number.isNaN(n) || n < 0 || n > 255)) {
-      return true;
-    }
-    const [a, b] = parts;
-    if (a === 0) return true; // 0.0.0.0/8
-    if (a === 10) return true; // 10.0.0.0/8
-    if (a === 127) return true; // 127.0.0.0/8 loopback
-    if (a === 169 && b === 254) return true; // link-local / cloud metadata
-    if (a === 172 && b >= 16 && b <= 31) return true; // 172.16.0.0/12
-    if (a === 192 && b === 168) return true; // 192.168.0.0/16
-    if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64.0.0/10
-    if (a === 192 && b === 0 && parts[2] === 0) return true; // 192.0.0.0/24
-    if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
-    if (a >= 224) return true; // multicast / reserved
-    return false;
-  }
-  if (version === 6) {
-    if (cleaned === "::" || cleaned === "::1") return true;
-    if (cleaned.startsWith("::ffff:")) {
-      const mapped = cleaned.slice("::ffff:".length);
-      if (net.isIP(mapped) === 4) return isPrivateOrReservedIp(mapped);
-      // Hex form ::ffff:7f00:0001
-      const hexParts = mapped.split(":");
-      if (hexParts.length === 2) {
-        const hi = parseInt(hexParts[0], 16);
-        const lo = parseInt(hexParts[1], 16);
-        if (!Number.isNaN(hi) && !Number.isNaN(lo)) {
-          const ipv4 = `${(hi >> 8) & 255}.${hi & 255}.${(lo >> 8) & 255}.${lo & 255}`;
-          return isPrivateOrReservedIp(ipv4);
-        }
-      }
-      return true;
-    }
-    if (cleaned.startsWith("fe8") || cleaned.startsWith("fe9") || cleaned.startsWith("fea") || cleaned.startsWith("feb")) {
-      return true; // fe80::/10 link-local
-    }
-    if (cleaned.startsWith("fc") || cleaned.startsWith("fd")) {
-      return true; // fc00::/7 ULA (includes Fly.io fdaa::)
-    }
-    if (cleaned.startsWith("ff")) {
-      return true; // multicast
-    }
-    if (cleaned.startsWith("100::")) {
-      return true; // discard prefix
-    }
-    return false;
-  }
-  return true;
-}
-
-export async function assertPublicUrl(rawUrl, { allowPrivateUrls = false, lookupFn = dns.lookup } = {}) {
-  let parsed;
-  try {
-    parsed = new URL(String(rawUrl || "").trim());
-  } catch {
-    throw new Error("Invalid URL format");
-  }
-  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
-    throw new Error("URL must use https:// or http://");
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error("URL userinfo credentials are not permitted");
-  }
-  const rawHost = parsed.hostname.replace(/^\[|\]$/g, "").trim();
-  if (!rawHost) {
-    throw new Error("URL hostname is empty");
-  }
-  if (rawHost.includes("%")) {
-    throw new Error("IPv6 zone-scoped addresses are blocked for SSRF protection");
-  }
-  if (allowPrivateUrls) {
-    return parsed.toString();
-  }
-
-  const host = rawHost.replace(/\.+$/, "").toLowerCase();
-  if (
-    host === "localhost" ||
-    host === "localhost.localdomain" ||
-    host === "metadata.google.internal" ||
-    host.endsWith(".localhost") ||
-    host.endsWith(".internal") ||
-    host.endsWith(".flycast") ||
-    host.endsWith(".local")
-  ) {
-    throw new Error(`Blocked non-public host for SSRF protection: ${host}`);
-  }
-
-  if (net.isIP(host)) {
-    if (isPrivateOrReservedIp(host)) {
-      throw new Error(`Blocked private/non-routable IP for SSRF protection: ${host}`);
-    }
-    return parsed.toString();
-  }
-
-  let resolved;
-  try {
-    resolved = await lookupFn(host, { all: true });
-  } catch (err) {
-    throw new Error(`DNS resolution failed for ${host}: ${err.message}`);
-  }
-  if (!Array.isArray(resolved) || resolved.length === 0) {
-    throw new Error(`DNS resolution returned no records for ${host}`);
-  }
-  for (const rec of resolved) {
-    if (isPrivateOrReservedIp(rec.address)) {
-      throw new Error(`Blocked host ${host} resolving to private/non-routable IP ${rec.address}`);
-    }
-  }
-  return parsed.toString();
-}
-
-export async function safeFetch(
-  url,
-  {
-    method = "GET",
-    headers = {},
-    body = undefined,
-    timeoutMs = 10000,
-    maxHops = MAX_REDIRECT_HOPS,
-    allowPrivateUrls = false,
-    fetchImpl = globalThis.fetch,
-    lookupFn = dns.lookup,
-  } = {}
-) {
-  let currentUrl = await assertPublicUrl(url, { allowPrivateUrls, lookupFn });
-  let currentMethod = String(method || "GET").toUpperCase();
-  let currentBody = body;
-
-  for (let hop = 0; hop <= maxHops; hop += 1) {
-    currentUrl = await assertPublicUrl(currentUrl, { allowPrivateUrls, lookupFn });
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), timeoutMs);
-    let resp;
-    try {
-      resp = await fetchImpl(currentUrl, {
-        method: currentMethod,
-        headers: { "User-Agent": USER_AGENT, ...headers },
-        body: currentMethod === "POST" || currentMethod === "PUT" ? currentBody : undefined,
-        redirect: "manual",
-        signal: controller.signal,
-      });
-    } finally {
-      clearTimeout(timer);
-    }
-
-    if ([301, 302, 303, 307, 308].includes(resp.status)) {
-      const loc = resp.headers.get("location");
-      if (!loc) {
-        return { finalUrl: currentUrl, response: resp };
-      }
-      if (hop >= maxHops) {
-        throw new Error(`Too many redirects (exceeded ${maxHops} hops)`);
-      }
-      const nextUrl = new URL(loc, currentUrl).toString();
-      await assertPublicUrl(nextUrl, { allowPrivateUrls, lookupFn });
-      currentUrl = nextUrl;
-      if (resp.status === 303 || ((resp.status === 301 || resp.status === 302) && currentMethod === "POST")) {
-        currentMethod = "GET";
-        currentBody = undefined;
-      }
-      continue;
-    }
-
-    return { finalUrl: currentUrl, response: resp };
-  }
-
-  throw new Error(`Too many redirects (exceeded ${maxHops} hops)`);
-}
-
 /* ------------------------- FREE TOOL 1: funding_arb_preview ------------------------- */
+
+/** A number that a venue gave, also as text. null when it gave none: an unknown rate is not 0. */
+function readNumber(value) {
+  const number = typeof value === "string" && value.trim() ? Number(value) : value;
+  return Number.isFinite(number) ? number : null;
+}
 
 async function fetchHyperliquidFunding(url, fetchImpl, timeoutMs) {
   const controller = new AbortController();
@@ -542,26 +376,17 @@ async function fetchHyperliquidFunding(url, fetchImpl, timeoutMs) {
       const meta = universe[i] || {};
       const ctx = ctxs[i] || {};
       const rawName = String(meta.name || "");
-      if (!rawName) continue;
-      const { coin, scale } = normalizeSymbol(rawName);
-      const fr1h = Number(ctx.funding ?? 0);
-      const rawMark = Number(ctx.markPx ?? 0);
-      const markPx = rawMark / scale;
-      const vol24h = Number(ctx.dayNtlVlm ?? 0);
-      const oiUsd = Number(ctx.openInterest ?? 0) * rawMark;
-      if (!Number.isFinite(markPx) || markPx <= 0) continue;
+      const fr1h = readNumber(ctx.funding);
+      if (!rawName || meta.isDelisted || fr1h === null || !(readNumber(ctx.markPx) > 0)) continue;
+      const vol24h = readNumber(ctx.dayNtlVlm);
 
-      out.set(coin, {
+      out.set(normalizeSymbol(rawName).coin, {
         venue: "hyperliquid",
         raw_symbol: rawName,
         apr_pct: Number((fr1h * 24 * 365 * 100).toFixed(2)),
-        hourly_rate_pct: Number((fr1h * 100).toFixed(5)),
-        mark_px: markPx,
-        vol_24h_usd: Number(vol24h.toFixed(2)),
-        oi_usd: Number(oiUsd.toFixed(2)),
+        vol_24h_usd: vol24h === null ? null : Number(vol24h.toFixed(2)),
         maker_bps: 1.5,
         taker_bps: 4.5,
-        no_kyc: true,
       });
     }
     return out;
@@ -589,21 +414,14 @@ async function fetchLighterFunding(url, fetchImpl, timeoutMs) {
     for (const row of rows) {
       if (String(row?.exchange || "").toLowerCase() !== "lighter") continue;
       const rawSym = String(row?.symbol || "");
-      if (!rawSym) continue;
-      const { coin } = normalizeSymbol(rawSym);
-      const fr8h = Number(row?.rate ?? 0);
-      if (!Number.isFinite(fr8h)) continue;
-      out.set(coin, {
+      const fr8h = readNumber(row?.rate);
+      if (!rawSym || fr8h === null) continue;
+      out.set(normalizeSymbol(rawSym).coin, {
         venue: "lighter",
         raw_symbol: rawSym,
         apr_pct: Number((fr8h * 3 * 365 * 100).toFixed(2)),
-        hourly_rate_pct: Number(((fr8h / 8) * 100).toFixed(5)),
-        mark_px: null,
-        vol_24h_usd: null,
-        oi_usd: null,
         maker_bps: 0.0,
         taker_bps: 0.0,
-        no_kyc: true,
       });
     }
     return out;
@@ -639,7 +457,7 @@ export async function runFundingArbPreview(args = {}, config = {}) {
   for (const [coin, hl] of hlBook.entries()) {
     const lt = lighterBook.get(coin);
     if (!lt) continue;
-    if (hl.vol_24h_usd < minVolumeUsd) continue;
+    if ((hl.vol_24h_usd ?? 0) < minVolumeUsd) continue; // an unknown volume passes no filter
 
     const [longLeg, shortLeg] = hl.apr_pct <= lt.apr_pct ? [hl, lt] : [lt, hl];
     const grossAprPct = Number((shortLeg.apr_pct - longLeg.apr_pct).toFixed(2));
@@ -694,7 +512,7 @@ export async function runFundingArbPreview(args = {}, config = {}) {
       tool: "funding_arbitrage_pro",
       endpoint: `${oracleBaseUrl}/v1/alpha/funding-arbitrage`,
       price_usd: 0.05,
-      adds: "Adds dYdX v4 + Paradex + Binance/Bybit, mark-price basis edge, up to 30 results, and an Ed25519 cryptographic attestation receipt.",
+      adds: "Adds dYdX v4 + Paradex, and Binance + Bybit with dex_only false, mark-price basis edge, up to 30 results, and an Ed25519 cryptographic attestation receipt.",
     },
     disclaimer: "Live public DEX funding telemetry only. Funding flips dynamically and leveraged positions carry liquidation risk.",
   };
@@ -717,35 +535,27 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
   const checkWellKnown = args.check_well_known !== false;
 
   const allowPrivateUrls = Boolean(config.allowPrivateUrls);
-  const fetchImpl = config.fetchImpl || globalThis.fetch;
-  const lookupFn = config.lookupFn || dns.lookup;
+  const lookupFn = config.lookupFn;
   const timeoutMs = config.timeoutMs || 10000;
   const oracleBaseUrl = (config.oracleBaseUrl || process.env.SOVEREIGN_ORACLE_URL || DEFAULT_ORACLE_BASE_URL).replace(/\/+$/, "");
 
-  const validated = await assertPublicUrl(targetUrl, { allowPrivateUrls, lookupFn });
-  const parsedUrl = new URL(validated);
-  const host = parsedUrl.hostname.replace(/\.+$/, "").toLowerCase();
-  const origin = parsedUrl.origin;
-
   const riskFlags = [];
-  const sybilFlag = SYBIL_HOSTS.has(host);
-  if (sybilFlag) riskFlags.push("known_sybil_cluster_host");
+  const headers = { "User-Agent": USER_AGENT, Accept: "application/json" };
 
   const t0 = performance.now();
-  const { finalUrl, response } = await safeFetch(validated, {
+  const { finalUrl, response, unencrypted } = await safeFetch(targetUrl, {
     method,
-    headers: method === "POST" ? { "Content-Type": "application/json", Accept: "application/json" } : { Accept: "application/json" },
-    body: method === "POST" ? JSON.stringify({}) : undefined,
+    headers: method === "POST" ? { ...headers, "Content-Type": "application/json" } : headers,
+    body: method === "POST" ? "{}" : undefined,
     timeoutMs,
     allowPrivateUrls,
-    fetchImpl,
     lookupFn,
   });
   const latencyMs = Number((performance.now() - t0).toFixed(2));
 
   let bodyJson = null;
   try {
-    const rawText = (await response.text()).slice(0, 16384);
+    const rawText = await response.text();
     if (rawText.trim().startsWith("{")) {
       bodyJson = JSON.parse(rawText);
     }
@@ -754,11 +564,12 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
   }
 
   const parsedQuote = parseX402Quote(response.headers, bodyJson);
+  const hasOffer = parsedQuote.x402_compliant || parsedQuote.mpp_challenges.some(Boolean);
 
   if (response.status !== 402) {
     riskFlags.push(`non_402_status_${response.status}`);
   } else {
-    if (!parsedQuote.x402_compliant && !parsedQuote.mpp_header_present) {
+    if (!hasOffer) {
       riskFlags.push("missing_or_invalid_payment_challenge");
     }
     if (parsedQuote.x402_compliant && !parsedQuote.has_bazaar_extension) {
@@ -766,8 +577,15 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
     }
   }
 
-  if (expectedMaxUsd !== null && parsedQuote.price_usd !== null && parsedQuote.price_usd > expectedMaxUsd) {
-    riskFlags.push("price_exceeds_expected_max");
+  if (unencrypted) riskFlags.push("plain_http");
+
+  const pricesUsd = offeredPricesUsd(parsedQuote, bodyJson);
+  const knownPricesUsd = pricesUsd.filter((usd) => usd !== null);
+  const allKnown = knownPricesUsd.length > 0 && knownPricesUsd.length === pricesUsd.length;
+  if (expectedMaxUsd !== null) {
+    // Written this way round, a cap that isn't a number lets nothing pass.
+    if (knownPricesUsd.some((usd) => !(usd <= expectedMaxUsd))) riskFlags.push("price_exceeds_expected_max");
+    if (knownPricesUsd.length < pricesUsd.length) riskFlags.push("price_unreadable");
   }
 
   const discovery = {
@@ -787,11 +605,10 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
     await Promise.all(
       checks.map(async ([key, path]) => {
         try {
-          const { response: dResp } = await safeFetch(`${origin}${path}`, {
-            method: "GET",
+          const { response: dResp } = await safeFetch(new URL(path, targetUrl), {
+            headers,
             timeoutMs: Math.min(4000, timeoutMs),
             allowPrivateUrls,
-            fetchImpl,
             lookupFn,
           });
           discovery[key] = dResp.status === 200;
@@ -802,9 +619,10 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
     );
   }
 
-  const isCompliant = response.status === 402 && (parsedQuote.x402_compliant || parsedQuote.mpp_header_present);
+  const isCompliant = response.status === 402 && hasOffer;
+  const isUnsafe = riskFlags.includes("price_exceeds_expected_max") || riskFlags.includes("plain_http");
   let trustVerdict = "FAIL";
-  if (isCompliant && !sybilFlag && !riskFlags.includes("price_exceeds_expected_max")) {
+  if (isCompliant && !isUnsafe) {
     trustVerdict = riskFlags.length === 0 ? "PASS" : "WARN";
   }
 
@@ -821,12 +639,12 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
     network: parsedQuote.network,
     asset: parsedQuote.asset,
     amount_atomic: parsedQuote.amount_atomic,
-    price_usd: parsedQuote.price_usd,
+    price_usd: allKnown ? Math.max(...knownPricesUsd) : null,
+    prices_usd: pricesUsd,
     pay_to: parsedQuote.pay_to,
     has_bazaar_extension: parsedQuote.has_bazaar_extension,
     mpp_challenge: parsedQuote.mpp_challenge,
     quote_source: parsedQuote.quote_source,
-    sybil_host_flag: sybilFlag,
     discovery_checks: discovery,
     latency_ms: latencyMs,
     trust_verdict: trustVerdict,
@@ -849,7 +667,7 @@ const HOW_TO_PAY = {
   },
   mpp: {
     mpp_option:
-      "Or sign a Tempo MPP credential matching mpp_challenge and pass it via 'authorization_payment' or env var SOVEREIGN_AUTHORIZATION_PAYMENT (sent as 'Authorization: Payment ...').",
+      "Or sign a Tempo MPP credential matching mpp_challenge, or another challenge in www_authenticate_header, and pass it via 'authorization_payment' or env var SOVEREIGN_AUTHORIZATION_PAYMENT (sent as 'Authorization: Payment ...').",
   },
 };
 
@@ -859,13 +677,10 @@ const AFTER_SENDING =
 const WHILE_UNAVAILABLE =
   "No payment was sent. Do not sign one until this tool answers payment_required again. The free tools funding_arb_preview and x402_endpoint_probe work without this server.";
 
+/** What the paid server gets to see: the arguments that were given, without the payment. */
 function stripPaymentArgs(args) {
-  const clean = {};
-  for (const [k, v] of Object.entries(args || {})) {
-    if (k === "payment_header" || k === "authorization_payment") continue;
-    if (v !== undefined) clean[k] = v;
-  }
-  return clean;
+  const { payment_header: _x402, authorization_payment: _mpp, ...others } = args;
+  return Object.fromEntries(Object.entries(others).filter(([, value]) => value !== undefined && value !== null));
 }
 
 /** One POST to the paid server. The time limit covers the whole answer, and a redirect is never followed. */
@@ -947,12 +762,13 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   const fetchImpl = config.fetchImpl || globalThis.fetch;
   const timeoutMs = config.timeoutMs || 20000;
 
+  const body = JSON.stringify(stripPaymentArgs(args));
   const headers = {
     "Content-Type": "application/json",
+    "Content-Digest": `sha-256=:${createHash("sha256").update(body).digest("base64")}:`, // RFC 9530; shows that this is the text that was paid for
     Accept: "application/json",
     "User-Agent": USER_AGENT,
   };
-  const body = JSON.stringify(stripPaymentArgs(args));
 
   const t0 = performance.now();
   const outcome = (status, answer, details) => ({
@@ -1034,31 +850,35 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   if (!paid.ok) {
     return outcome("upstream_error", paid, { ...sent, error: paid.body, next_step: AFTER_SENDING });
   }
-  return outcome("settled", paid, {
-    ...sent,
-    payment_receipt_header:
-      paid.headers.get("payment-response") ||
-      paid.headers.get("x-payment-response") ||
-      paid.headers.get("payment-receipt") ||
-      null,
-    data: paid.body,
-  });
+  const receipt =
+    paid.headers.get("payment-response") ||
+    paid.headers.get("x-payment-response") ||
+    paid.headers.get("payment-receipt") ||
+    null;
+  const result = { ...sent, payment_receipt_header: receipt, data: paid.body };
+  if (!isPaymentReceipt(receipt)) {
+    const reason = "The answer has no receipt that confirms the payment.";
+    return outcome("completed_unconfirmed", paid, { ...result, reason, next_step: AFTER_SENDING });
+  }
+  return outcome("settled", paid, result);
 }
 
 /* ------------------------- Master Dispatcher ------------------------- */
 
 export async function executeTool(name, args = {}, config = {}) {
   refuseIfStopped(config);
+  const definition = TOOL_DEFINITIONS.find((tool) => tool.name === name);
+  if (!definition) {
+    const err = new Error(`Unknown tool: ${name}`);
+    err.code = -32602;
+    throw err;
+  }
+  checkArguments(definition.inputSchema, args);
   if (name === "funding_arb_preview") {
     return runFundingArbPreview(args, config);
   }
   if (name === "x402_endpoint_probe") {
     return runX402EndpointProbe(args, config);
   }
-  if (Object.prototype.hasOwnProperty.call(PAID_ROUTE_MAP, name)) {
-    return runPaidOracleTool(name, args, config);
-  }
-  const err = new Error(`Unknown tool: ${name}`);
-  err.code = -32602;
-  throw err;
+  return runPaidOracleTool(name, args, config);
 }

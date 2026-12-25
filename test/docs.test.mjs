@@ -7,6 +7,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 import { PACKAGE_VERSION, PAID_ROUTE_MAP } from "../src/tools.mjs";
+import { allCode, settingsInCode } from "../test-support/helpers.mjs";
 
 const read = (file) => readFileSync(new URL(`../${file}`, import.meta.url), "utf8");
 const DOCUMENTS = ["README.md", "SKILL.md", "bin/cli.mjs"];
@@ -59,11 +60,7 @@ test("the listed prices are the same in the code and the documents", () => {
 });
 
 test("every setting that the code reads is explained in the README and in --help", () => {
-  const used = new Set();
-  for (const file of ["src/tools.mjs", "src/payments.mjs", "src/host.mjs", "src/mcp_server.mjs", "bin/cli.mjs"]) {
-    for (const [, name] of read(file).matchAll(/process\.env\.([A-Z_]+)/g)) used.add(name);
-    for (const [, name] of read(file).matchAll(/variable: "([A-Z_]+)"/g)) used.add(name);
-  }
+  const used = settingsInCode();
 
   assert.ok(used.has("SOVEREIGN_PAYMENT_HEADER") && used.has("SOVEREIGN_MAX_PRICE_USD"));
   const help = read("bin/cli.mjs");
@@ -74,18 +71,21 @@ test("every setting that the code reads is explained in the README and in --help
   }
 });
 
-test("every status that a paid tool can return is explained in the README", () => {
-  const code = read("src/tools.mjs");
-  const statuses = new Set(
-    [/outcome\("([a-z_]+)"/g, /\{ status: "([a-z_]+)"/g].flatMap((form) => [...code.matchAll(form)].map(([, name]) => name))
-  );
+for (const [what, form, examples] of [
+  ["status that a paid tool can return", /(?:outcome\(|\{ status: )"([a-z_]+)"/g, ["settled", "price_unknown"]],
+  ["flag that the probe can raise", /riskFlags\.push\(["`](\w+)/g, ["plain_http", "non_402_status_"]],
+]) {
+  test(`every ${what} is explained in the README`, () => {
+    const names = new Set([...allCode().matchAll(form)].map(([, name]) => name));
 
-  assert.ok(statuses.has("settled") && statuses.has("price_unknown"));
-  const table = read("README.md").split("\n").filter((line) => line.startsWith("| `"));
-  for (const status of statuses) {
-    assert.ok(table.some((row) => row.split("|")[1].includes(`\`${status}\``)), `README.md does not explain ${status}`);
-  }
-});
+    for (const example of examples) assert.ok(names.has(example), example);
+    const explained = read("README.md").split("\n").filter((line) => line.startsWith("| `")).map((row) => row.split("|")[1]);
+    for (const name of names) {
+      const start = name.endsWith("_") ? `\`${name}` : `\`${name}\``; // a flag that ends in _ goes on with a number
+      assert.ok(explained.some((cell) => cell.includes(start)), `README.md does not explain ${name}`);
+    }
+  });
+}
 
 test("nobody is told that the paid server is always there", () => {
   assert.match(read("README.md").split("\n---\n")[0], /server_unavailable/, "the top of README.md");

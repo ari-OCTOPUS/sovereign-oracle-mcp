@@ -24,6 +24,7 @@ import {
   paid200,
   quote402,
   serve,
+  settingsInCode,
   signedPayment,
   withCredential,
 } from "../test-support/helpers.mjs";
@@ -53,11 +54,7 @@ test("satellite.json describes this version of the package", () => {
 });
 
 test("satellite.json lists every setting that the code reads, and marks the credentials as secret", () => {
-  const used = new Set();
-  for (const file of ["src/tools.mjs", "src/payments.mjs", "src/host.mjs", "src/mcp_server.mjs", "bin/cli.mjs"]) {
-    for (const [, name] of read(file).matchAll(/process\.env\.([A-Z_]+)/g)) used.add(name);
-    for (const [, name] of read(file).matchAll(/variable: "([A-Z_]+)"/g)) used.add(name);
-  }
+  const used = settingsInCode();
   const { settings, stop_file_setting: stopSetting } = satellite();
 
   assert.deepEqual(settings.map(({ name }) => name).sort(), [...used].sort());
