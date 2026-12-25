@@ -253,6 +253,7 @@ for (const [name, params] of [
   ["a request that can't be read", { amount: "10000", request: "%%%" }],
   ["an unknown token", { request: tempoRequest("10000", { currency: "0x20c0000000000000000000000000000000000009" }) }],
   ["a test network", { chainId: "42431", amount: "10000" }],
+  ["a test network in the request object", { request: tempoRequest("10000", { methodDetails: { chainId: 42431 } }) }],
   ["another payment method", { method: "stripe", amount: "10000" }],
   ["a session, where the amount may be for each word", { intent: "session", request: tempoRequest("10000") }],
   ["a subscription, which is paid again and again", { intent: "subscription", request: tempoRequest("10000") }],
@@ -266,15 +267,107 @@ for (const [name, params] of [
   });
 }
 
-test("two Tempo prices in one answer count as unknown, whatever their order", async (t) => {
-  const one = (amount) => challenge({ method: "tempo", chainId: "4217", amount })["WWW-Authenticate"];
+/* A server may offer several Tempo prices at once, each in a challenge of its own. */
+const USDC_ON_TEMPO = "0x20C000000000000000000000b9537d11c60E8b50";
+const OUSD_ON_TEMPO = "0x20c0000000000000000000006a37DA5C996874BE";
+const charge = (amount, currency = PATH_USD) =>
+  challenge({ id: "x", method: "tempo", intent: "charge", request: tempoRequest(amount, { currency }), digest: "sha-256=:aGk=:" })["WWW-Authenticate"];
 
-  for (const header of [`${one("10000")}, ${one("500000000")}`, `${one("500000000")}, ${one("10000")}`]) {
+for (const [name, join] of [
+  ["each in a header of its own", (challenges) => challenges],
+  ["in one header", (challenges) => challenges.join(", ")],
+]) {
+  test(`three Tempo prices within the limit, one for each dollar token, are paid (${name})`, async (t) => {
+    const offers = [charge("10000", USDC_ON_TEMPO), charge("9000", OUSD_ON_TEMPO), charge("8000")];
+    const { data, sent } = await callWithQuote(t, { status: 402, headers: { "WWW-Authenticate": join(offers) } }, MPP);
+
+    assert.equal(sent.length, 1);
+    assert.equal(data.status, "settled");
+    assert.equal(data.live_price_usd, 0.01);
+  });
+}
+
+test("without a credential, the answer shows every Tempo challenge and says where they are", async (t) => {
+  const offers = [charge("10000", USDC_ON_TEMPO), charge("10000", OUSD_ON_TEMPO)];
+  const { data } = await callWithQuote(t, quote402([option("10000")], { "WWW-Authenticate": offers }), {});
+
+  assert.equal(data.live_price_usd, 0.01);
+  assert.deepEqual(Object.keys(data.how_to_pay), ["x402_option", "mpp_option"]);
+  assert.match(data.how_to_pay.mpp_option, /www_authenticate_header/);
+  assert.equal(data.www_authenticate_header, offers.join(", "));
+});
+
+test("one expensive Tempo price among cheap ones is enough to stop, wherever it stands", async (t) => {
+  for (const amounts of [["500000000", "10000", "10000"], ["10000", "500000000", "10000"], ["10000", "10000", "500000000"]]) {
+    const header = amounts.map((amount) => charge(amount)).join(", ");
     const { data, sent } = await callWithQuote(t, { status: 402, headers: { "WWW-Authenticate": header } }, MPP);
 
     assert.deepEqual(sent, []);
-    assert.equal(data.status, "price_unknown");
+    assert.equal(data.status, "price_above_limit");
+    assert.equal(data.live_price_usd, 500);
   }
+});
+
+for (const [name, second] of [
+  ["a session", challenge({ method: "tempo", intent: "session", request: tempoRequest("10000") })["WWW-Authenticate"]],
+  ["a session that writes INTENT in capitals", 'Payment method="tempo", INTENT="session", amount="10000"'],
+  ["another way to pay", 'Payment method="stripe", amount="1"'],
+  ["a field that is given twice", 'Payment method="tempo", amount="10000", amount="500000000"'],
+  ["a field that is given twice, once in capitals", 'Payment method="tempo", amount="10000", AMOUNT="500000000"'],
+  ["a login that hides a third offer", 'Bearer realm=", Payment method="tempo", amount="500000000"'],
+  ["a text that never ends", 'Payment method="tempo", amount="10000", description="'],
+  ["something nobody can read", 'Payment method="tempo", amount="10000", ="'],
+  ["a price with more digits behind the quotes", 'Payment method="tempo", amount="10000"0000'],
+]) {
+  test(`a cheap Tempo price next to ${name} is not paid, whatever the x402 price`, async (t) => {
+    const header = `${charge("10000")}, ${second}`;
+    const { data, sent } = await callWithQuote(t, quote402([option("10000")], { "WWW-Authenticate": header }), MPP);
+
+    assert.deepEqual(sent, []);
+    assert.equal(data.status, "price_unknown");
+  });
+}
+
+test("fields without quotes are read as well", async (t) => {
+  const header = `Payment method=tempo, intent=charge, request=${base64({ amount: "10000", currency: PATH_USD, note: "ab" })}`;
+  assert.match(header, /=$/, "the encoded request must end with a sign that also separates name and value");
+  const { data } = await callWithQuote(t, { status: 402, headers: { "WWW-Authenticate": header } }, MPP);
+
+  assert.equal(data.live_price_usd, 0.01);
+});
+
+test("capitals in the name of the offer or of its fields don't matter", async (t) => {
+  const header = 'PAYMENT Method="tempo", INTENT="charge", CHAINID="4217", Amount="500000000"';
+  const { data } = await callWithQuote(t, { status: 402, headers: { "WWW-Authenticate": header } }, MPP);
+
+  assert.equal(data.status, "price_above_limit");
+  assert.equal(data.live_price_usd, 500);
+});
+
+test("words inside a quoted text are no offers", async (t) => {
+  const header = 'Payment method="tempo", amount="10000", description="Payment amount=\\"500000000\\", Payment"';
+  const answer = { status: 402, headers: { "WWW-Authenticate": header } };
+
+  const { data: quote } = await callWithQuote(t, answer, {});
+  assert.equal(quote.mpp_challenge.description, 'Payment amount="500000000", Payment');
+  const { data, sent } = await callWithQuote(t, answer, MPP);
+  assert.equal(sent.length, 1);
+  assert.equal(data.live_price_usd, 0.01);
+});
+
+test("a login next to the Tempo price is no price, and its name doesn't make it one", async (t) => {
+  const cheap = 'Payment method="tempo", amount="10000"';
+  const login = 'Bearer realm="Payment", amount="500000000", Basic cGF5bWVudA==';
+
+  for (const header of [`${login}, ${cheap}`, `${cheap}, ${login}`]) {
+    const { data, sent } = await callWithQuote(t, { status: 402, headers: { "WWW-Authenticate": header } }, MPP);
+
+    assert.equal(sent.length, 1);
+    assert.equal(data.live_price_usd, 0.01);
+  }
+  const { data } = await callWithQuote(t, { status: 402, headers: { "WWW-Authenticate": login } }, MPP);
+  assert.equal(data.status, "price_unknown");
+  assert.equal(data.mpp_challenge, null);
 });
 
 test("without a credential, only the ways to pay within the limit are explained", async (t) => {
@@ -284,6 +377,19 @@ test("without a credential, only the ways to pay within the limit are explained"
   assert.equal(data.live_price_usd, 0.01);
   assert.equal(data.warning, null);
   assert.deepEqual(Object.keys(data.how_to_pay), ["x402_option"]);
+});
+
+test("a Tempo credential that names two amounts is not sent", async (t) => {
+  const credential = base64url({
+    challenge: { method: "tempo", intent: "charge", amount: "500000000", AMOUNT: "10000" },
+    payload: { type: "transaction", signature: "0x11" },
+  });
+  const { data, sent } = await callWithQuote(t, tempo402({ chainId: "4217", amount: "10000" }), {
+    authorization_payment: credential,
+  });
+
+  assert.deepEqual(sent, []);
+  assert.equal(data.status, "price_unknown");
 });
 
 test("a Tempo credential that answers a $500 challenge is not sent", async (t) => {

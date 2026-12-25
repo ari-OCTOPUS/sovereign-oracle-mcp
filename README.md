@@ -44,7 +44,7 @@ A server can offer several ways to pay. `prices_usd` holds the price of each in 
 | `price_exceeds_expected_max` | At least one way to pay costs more than `expected_max_usd`. |
 | `price_unreadable` | You gave `expected_max_usd`, and at least one way to pay has a price that can't be read in US dollars. |
 | `plain_http` | The address, or a redirect on the way to it, uses `http://`, so others can read and change the offer. |
-| `missing_or_invalid_payment_challenge` | The answer is `402`, but it holds neither a complete x402 offer nor an MPP challenge. |
+| `missing_or_invalid_payment_challenge` | The answer is `402`, but it holds neither a complete x402 offer nor an MPP challenge that can be read. |
 | `missing_bazaar_extension` | The x402 offer has no `bazaar` extension, the part that describes the tool's input and output. |
 | `non_402_status_…` | The address didn't ask for payment. The flag ends with the HTTP status that came instead. |
 
@@ -140,18 +140,18 @@ And register the stdio MCP backend in your OpenClaw MCP config:
 
 ## Payment Passthrough (x402 v2 & Tempo MPP)
 
-While the paid server is up, calling any of the 5 paid tools without a payment credential returns a structured JSON object (`status: "payment_required"`) with the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge` from the server's HTTP `402` answer.
+While the paid server is up, calling any of the 5 paid tools without a payment credential returns a structured JSON object (`status: "payment_required"`) with the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge` from the server's HTTP `402` answer. A server that takes several tokens over Tempo sends one challenge for each: `mpp_challenge` is the first, and `www_authenticate_header` holds them all.
 
 To pay for a call, give one credential, either in the environment or in the tool call:
 
 | Rail | Environment Variable | Tool Argument | Outbound HTTP Header |
 |---|---|---|---|
 | **x402 v2 (Base USDC)** | `SOVEREIGN_PAYMENT_HEADER` | `payment_header` | `X-Payment` & `PAYMENT-SIGNATURE` |
-| **Tempo MPP (pathUSD)** | `SOVEREIGN_AUTHORIZATION_PAYMENT` | `authorization_payment` | `Authorization: Payment <token>` |
+| **Tempo MPP (pathUSD, USDC.e or OUSD)** | `SOVEREIGN_AUTHORIZATION_PAYMENT` | `authorization_payment` | `Authorization: Payment <token>` |
 
 ### Rules for sending a credential
 
-- **Price first.** The tool asks for the price without the credential. It sends the credential only when the live price and the signed amount are both within the limit. This first question already holds the tool's other arguments, such as your code or the addresses, so the server sees them even if you never pay.
+- **Price first.** The tool asks for the price without the credential. It sends the credential only when the live price and the signed amount are both within the limit. If your way of paying has several prices, the highest counts. This first question already holds the tool's other arguments, such as your code or the addresses, so the server sees them even if you never pay.
 - **Limit.** One call may cost at most the tool's listed price. Only the person who runs the server can change that, with `SOVEREIGN_MAX_PRICE_USD`. `0` blocks every payment.
 - **Unknown means no.** A price in another token or on another network, a price that isn't for one call (an MPP `session` or `subscription`), or a credential without a readable amount, is not paid. The one exception is a credential that can't be opened at all: there, only the live price is checked.
 - **One credential.** Two credentials for one call are refused. A payment argument, even an empty one, switches the credentials from the environment off for that call.
@@ -226,7 +226,8 @@ Claude Code / Cursor / Claude Desktop / LobeHub / OpenClaw
 - Arguments are checked against `inputSchema` before anything is sent.
 - `settled` now needs a receipt that says so. Without one, the status is `completed_unconfirmed`.
 - `funding_arb_preview` leaves out a market when a venue gives no rate for it. Before, the missing rate counted as 0 and could look like a profit. A market with an unknown volume no longer passes a volume filter.
-- A payment over Tempo MPP works. The paid server takes one only when the call carries the checksum of its text (`Content-Digest`, RFC 9530), and no earlier version sent it.
+- A payment over Tempo MPP works. Every paid call now carries the checksum of its text (`Content-Digest`, RFC 9530), so the server can check that the text is the one that was paid for.
+- Several Tempo challenges in one answer, one for each token, are read one by one, and the highest price counts. Before, such a price was unknown, and nothing was paid. OUSD on Tempo counts as a dollar, like pathUSD and USDC.e.
 - Paid tools don't pay an MPP `session` or `subscription`, because its amount is not the price of one call.
 - The probe no longer calls a site a Sybil: `sybil_host_flag` is gone.
 - For code that imports `./tools`: `safeFetch` takes no `fetchImpl` any more, and its `response` has only `status`, `headers.get()` and `text()`.

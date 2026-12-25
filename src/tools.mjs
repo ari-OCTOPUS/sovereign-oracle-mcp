@@ -564,11 +564,12 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
   }
 
   const parsedQuote = parseX402Quote(response.headers, bodyJson);
+  const hasOffer = parsedQuote.x402_compliant || parsedQuote.mpp_challenges.some(Boolean);
 
   if (response.status !== 402) {
     riskFlags.push(`non_402_status_${response.status}`);
   } else {
-    if (!parsedQuote.x402_compliant && !parsedQuote.mpp_header_present) {
+    if (!hasOffer) {
       riskFlags.push("missing_or_invalid_payment_challenge");
     }
     if (parsedQuote.x402_compliant && !parsedQuote.has_bazaar_extension) {
@@ -618,7 +619,7 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
     );
   }
 
-  const isCompliant = response.status === 402 && (parsedQuote.x402_compliant || parsedQuote.mpp_header_present);
+  const isCompliant = response.status === 402 && hasOffer;
   const isUnsafe = riskFlags.includes("price_exceeds_expected_max") || riskFlags.includes("plain_http");
   let trustVerdict = "FAIL";
   if (isCompliant && !isUnsafe) {
@@ -666,7 +667,7 @@ const HOW_TO_PAY = {
   },
   mpp: {
     mpp_option:
-      "Or sign a Tempo MPP credential matching mpp_challenge and pass it via 'authorization_payment' or env var SOVEREIGN_AUTHORIZATION_PAYMENT (sent as 'Authorization: Payment ...').",
+      "Or sign a Tempo MPP credential matching mpp_challenge, or another challenge in www_authenticate_header, and pass it via 'authorization_payment' or env var SOVEREIGN_AUTHORIZATION_PAYMENT (sent as 'Authorization: Payment ...').",
   },
 };
 
@@ -764,7 +765,7 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   const body = JSON.stringify(stripPaymentArgs(args));
   const headers = {
     "Content-Type": "application/json",
-    "Content-Digest": `sha-256=:${createHash("sha256").update(body).digest("base64")}:`, // RFC 9530; a payment over Tempo needs it
+    "Content-Digest": `sha-256=:${createHash("sha256").update(body).digest("base64")}:`, // RFC 9530; shows that this is the text that was paid for
     Accept: "application/json",
     "User-Agent": USER_AGENT,
   };

@@ -21,6 +21,11 @@ const tempo = (amount) => ({ "WWW-Authenticate": `Payment realm="shop", method="
 const tempoRequest = (amount, intent = "charge") => ({
   "WWW-Authenticate": `Payment realm="shop", method="tempo", intent="${intent}", request="${base64url({ amount, currency: "0x20c0000000000000000000000000000000000000", methodDetails: { chainId: 4217 } })}"`,
 });
+/** One challenge for each dollar token on Tempo, each in a header of its own. */
+const tempoOffers = (...amounts) =>
+  ["0x20C000000000000000000000b9537d11c60E8b50", "0x20c0000000000000000000006a37DA5C996874BE", "0x20c0000000000000000000000000000000000000"].map(
+    (currency, i) => `Payment realm="shop", method="tempo", intent="charge", request="${base64url({ amount: amounts[i], currency })}"`
+  );
 /** The version 1 way to say it: in the body. */
 const bodyOffer = (amount) => ({ x402Version: 1, accepts: [option(undefined, { network: "base", maxAmountRequired: amount })] });
 const EURC = { asset: "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42" };
@@ -35,6 +40,8 @@ for (const [name, answer, priceUsd] of [
   ["two ways to pay, both below the cap", offer([option("5000"), option("7000")]), 0.007],
   ["only a Tempo challenge", { status: 402, headers: tempo("10000") }, 0.01],
   ["x402 and Tempo", offer([option("5000")], tempoRequest("10000")), 0.01],
+  ["x402, next to a login that can't be read", offer([option("10000")], { "WWW-Authenticate": 'Bearer realm="' }), 0.01],
+  ["one Tempo challenge for each dollar token", { status: 402, headers: { "WWW-Authenticate": tempoOffers("10000", "9000", "8000") } }, 0.01],
 ]) {
   test(`PASS: ${name}`, async (t) => {
     const result = await probe(t, answer, CAP);
@@ -51,6 +58,7 @@ for (const [name, answer] of [
   ["a Tempo challenge alone", { status: 402, headers: tempo("99000000") }],
   ["a Tempo challenge next to a cheap x402 offer", offer([option("10000")], tempo("99000000"))],
   ["the encoded request of a Tempo challenge", offer([option("10000")], tempoRequest("99000000"))],
+  ["the last of three Tempo challenges", { status: 402, headers: { "WWW-Authenticate": tempoOffers("10000", "9000", "99000000") } }],
   ["one way to pay, next to one that can't be read", offer([option("99000000"), option("1", EURC)])],
   ["an offer in the body", { status: 402, body: bodyOffer("99000000") }],
   ["the body, under a cheap offer in the header", { ...offer([option("10000")]), body: bodyOffer("99000000") }],
@@ -110,6 +118,20 @@ for (const [name, incomplete] of [
     assert.equal(result.x402_compliant, false);
     assert.equal(result.trust_verdict, "FAIL");
     assert.deepEqual(result.risk_flags, ["missing_or_invalid_payment_challenge"]);
+  });
+}
+
+for (const [name, header] of [
+  ["contradicts itself", 'Payment method="tempo", amount="10000", amount="99000000"'],
+  ["never ends", 'Payment method="tempo", amount="10000", description="'],
+  ["comes after a price of nobody", 'amount="99000000", Payment method="tempo", amount="10000"'],
+]) {
+  test(`FAIL: a Tempo challenge that ${name} is no offer`, async (t) => {
+    const result = await probe(t, { status: 402, headers: { "WWW-Authenticate": header } });
+
+    assert.equal(result.trust_verdict, "FAIL");
+    assert.deepEqual(result.risk_flags, ["missing_or_invalid_payment_challenge"]);
+    assert.equal(result.price_usd, null);
   });
 }
 

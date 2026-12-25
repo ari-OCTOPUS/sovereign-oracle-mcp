@@ -230,7 +230,7 @@ for (const [rail, credential] of [
   ["x402", { payment_header: X402 }],
   ["Tempo", { authorization_payment: MPP }],
 ]) {
-  // Without this header the paid server refuses every payment over Tempo.
+  // With it the server can check that the text is the one that was paid for.
   test(`a call paid over ${rail} carries the RFC 9530 checksum of exactly the text that was sent`, async (t) => {
     const oracle = await serve(t, sellerAt1Cent);
 
