@@ -93,19 +93,18 @@ export async function serve(t, reply) {
         return;
       }
       res.writeHead(answer.status, { "Content-Type": "application/json", ...answer.headers });
-      res.end(JSON.stringify(answer.body ?? {}));
+      res.end(typeof answer.body === "string" ? answer.body : JSON.stringify(answer.body ?? {}));
     });
   });
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
-  t.after(
-    () =>
-      new Promise((resolve) => {
-        server.close(resolve);
-        server.closeAllConnections();
-      })
-  );
   const { port } = server.address();
-  return { requests, port, url: `http://127.0.0.1:${port}` };
+  const close = () =>
+    new Promise((resolve) => {
+      server.close(resolve);
+      server.closeAllConnections();
+    });
+  t.after(close);
+  return { requests, port, url: `http://127.0.0.1:${port}`, close };
 }
 
 /**

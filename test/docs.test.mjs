@@ -73,3 +73,22 @@ test("every setting that the code reads is explained in the README and in --help
     assert.ok(readme.includes(`\`${name}\``), `README.md does not explain ${name}`);
   }
 });
+
+test("every status that a paid tool can return is explained in the README", () => {
+  const code = read("src/tools.mjs");
+  const statuses = new Set(
+    [/outcome\("([a-z_]+)"/g, /\{ status: "([a-z_]+)"/g].flatMap((form) => [...code.matchAll(form)].map(([, name]) => name))
+  );
+
+  assert.ok(statuses.has("settled") && statuses.has("price_unknown"));
+  const table = read("README.md").split("\n").filter((line) => line.startsWith("| `"));
+  for (const status of statuses) {
+    assert.ok(table.some((row) => row.split("|")[1].includes(`\`${status}\``)), `README.md does not explain ${status}`);
+  }
+});
+
+test("nobody is told that the paid server is always there", () => {
+  assert.match(read("README.md").split("\n---\n")[0], /server_unavailable/, "the top of README.md");
+  assert.match(read("SKILL.md"), /server_unavailable/);
+  assert.match(read("src/mcp_server.mjs"), /instructions:\s*"[^"]*server_unavailable/);
+});

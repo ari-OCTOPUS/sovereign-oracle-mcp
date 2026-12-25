@@ -380,6 +380,7 @@ for (const failure of ["cut", "hang"]) {
 
     assert.equal(result.status, "payment_unconfirmed");
     assert.equal(result.credential_sent, true);
+    assert.match(result.error, /the paid server did not answer/i);
     assert.match(result.next_step, /before you sign another/i);
   });
 }

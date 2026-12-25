@@ -4,8 +4,10 @@
 
 - **0 external npm dependencies** — pure Node.js ESM (`>=18.18.0`), instant cold start via `npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0`.
 - **2 FREE Hook Tools** (zero signup, zero API key, zero payment) so any developer or agent gets immediate value on install.
-- **5 Paid Pro Tools** backed directly by [`https://x402.master-painting.com`](https://x402.master-painting.com) over x402 v2 and Tempo MPP. A paid tool asks for the live price first and sends your payment credential only when the price is within the limit.
+- **5 Paid Pro Tools** that call the server at `https://x402.master-painting.com` over x402 v2 and Tempo MPP. A paid tool asks for the live price first and sends your payment credential only when the price is within the limit.
 - **SSRF-hardened** probe engine blocking loopback, cloud metadata (`169.254.169.254`), RFC 1918, IPv6 ULA/Fly 6PN, and cross-hop redirects.
+
+> **The paid server is off at the moment** (last checked on 25 December 2026), so the five paid tools don't work now. The two free tools don't need it. To see whether it is back, call a paid tool without a payment credential, which costs nothing: `payment_required` means that it is up, `server_unavailable` that it is not.
 
 ---
 
@@ -113,7 +115,7 @@ And register the stdio MCP backend in your OpenClaw MCP config:
 
 ## Payment Passthrough (x402 v2 & Tempo MPP)
 
-Calling any of the 5 paid tools without a payment credential returns a structured JSON object (`status: "payment_required"`) with the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge` from the server's HTTP `402` answer.
+While the paid server is up, calling any of the 5 paid tools without a payment credential returns a structured JSON object (`status: "payment_required"`) with the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge` from the server's HTTP `402` answer.
 
 To pay for a call, give one credential, either in the environment or in the tool call:
 
@@ -133,6 +135,7 @@ To pay for a call, give one credential, either in the environment or in the tool
 
 | `status` | Meaning | `credential_sent` |
 |---|---|---|
+| `server_unavailable` | The paid server does not answer. Do not sign a payment. The free tools still work. | `false` |
 | `payment_required` | The price. `warning` says when it is above the limit or unknown: do not sign a payment then. | `false` |
 | `price_above_limit`, `price_unknown` | Not paid. `reason` says why. | `false` |
 | `completed_unpaid` | The server answered without asking for payment. | `false` |
@@ -197,7 +200,7 @@ Claude Code / Cursor / Claude Desktop / LobeHub / OpenClaw
 - Paid calls no longer follow redirects, and a call never sends two credentials.
 - An empty payment argument switches the credentials from the environment off for that call.
 - A malformed credential is refused without showing it.
-- New `status` values: `price_above_limit`, `price_unknown`, `completed_unpaid`, `payment_refused` and `payment_unconfirmed`. `live_price_usd` is `null` when the price can't be read.
+- New `status` values: `server_unavailable`, `price_above_limit`, `price_unknown`, `completed_unpaid`, `payment_refused` and `payment_unconfirmed`. `live_price_usd` is `null` when the price can't be read.
 - New `SOVEREIGN_STOP_FILE`, `satellite.json` and `timestamp_sydney` (in `funding_arb_preview`).
 - Every install command names one version and works with npm 12.
 

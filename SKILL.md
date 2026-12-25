@@ -37,7 +37,9 @@ metadata:
 
 # Sovereign Oracle MCP Skill (OpenClaw / ClawHub)
 
-Zero-dependency MCP server giving autonomous agents **2 instant free tools** (zero API keys, zero payment setup) plus **5 Ed25519-attested x402 / Tempo MPP paid intelligence tools** backed by `https://x402.master-painting.com`.
+Zero-dependency MCP server giving autonomous agents **2 instant free tools** (zero API keys, zero payment setup) plus **5 Ed25519-attested x402 / Tempo MPP paid intelligence tools** that need the server at `https://x402.master-painting.com`.
+
+That server is off at the moment (last checked on 25 December 2026). While it is off, a paid tool answers `server_unavailable`: sign no payment, tell the user that the tool is not available, and use the free tools where they fit.
 
 ## When to Use This Skill
 
@@ -75,7 +77,7 @@ node ./bin/cli.mjs
 
 ## Agent Payment Workflow (x402 & Tempo MPP)
 
-1. Call any paid tool without a payment credential first. The answer has `status: "payment_required"`, the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge`.
+1. Call any paid tool without a payment credential first. If the answer is `server_unavailable`, stop here. Otherwise it has `status: "payment_required"`, the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge`.
 2. If `warning` is not empty, stop: the price is above the limit or can't be read, and a payment would not be sent. Otherwise sign an EIP-3009 USDC authorization (x402) or a Tempo MPP credential for exactly that price.
 3. Call the tool again with one credential, never both:
    - `payment_header` argument (or env `SOVEREIGN_PAYMENT_HEADER`) -> forwarded as `X-Payment` and `PAYMENT-SIGNATURE`, OR

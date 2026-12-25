@@ -5,7 +5,7 @@
  *   1. funding_arb_preview      — Live Hyperliquid + Lighter no-KYC perp funding spreads
  *   2. x402_endpoint_probe      — SSRF-hardened x402 / Tempo MPP 402 compliance probe
  *
- * 5 Paid Pro Tools (backed by https://x402.master-painting.com):
+ * 5 Paid Pro Tools (they need the server at https://x402.master-painting.com to be up):
  *   3. rug_liquidity_forensics  — POST /v1/base/rug-liquidity-forensics ($0.035 USDC)
  *   4. erc8183_evaluate_deliverable — POST /v1/erc8183/evaluate-deliverable ($0.050 USDC)
  *   5. funding_arbitrage_pro    — POST /v1/alpha/funding-arbitrage ($0.050 USDC)
@@ -856,6 +856,9 @@ const HOW_TO_PAY = {
 const AFTER_SENDING =
   "The credential was sent, so the payment may have been taken. Check the wallet or the seller's receipt before you sign another one.";
 
+const WHILE_UNAVAILABLE =
+  "No payment was sent. Do not sign one until this tool answers payment_required again. The free tools funding_arb_preview and x402_endpoint_probe work without this server.";
+
 function stripPaymentArgs(args) {
   const clean = {};
   for (const [k, v] of Object.entries(args || {})) {
@@ -882,6 +885,19 @@ async function postOnce(fetchImpl, url, headers, body, timeoutMs) {
   } finally {
     clearTimeout(timer);
   }
+}
+
+/** Why no answer came, in plain words. fetch() itself says only "fetch failed" and keeps the reason in `cause`. */
+function noAnswerReason(err, timeoutMs) {
+  if (err?.name === "AbortError") {
+    return `The paid server did not answer within ${timeoutMs / 1000} seconds.`;
+  }
+  return `The paid server did not answer (${err?.cause?.code || err?.cause?.message || err?.message || err}).`;
+}
+
+/** True for the answers of a gateway that finds no server behind it: 502 to 504, and Cloudflare's 520 to 530. */
+function isGatewayError(status) {
+  return (status >= 502 && status <= 504) || (status >= 520 && status <= 530);
 }
 
 /** Why an amount must not be paid, as {status, reason}, or null when it is within the limit. */
@@ -948,7 +964,18 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
     latency_ms: Number((performance.now() - t0).toFixed(2)),
   });
 
-  const asked = await postOnce(fetchImpl, endpointUrl, headers, body, timeoutMs);
+  const unavailable = (answer, error) =>
+    outcome("server_unavailable", answer, { credential_sent: false, error, next_step: WHILE_UNAVAILABLE });
+
+  let asked;
+  try {
+    asked = await postOnce(fetchImpl, endpointUrl, headers, body, timeoutMs);
+  } catch (err) {
+    return unavailable(null, noAnswerReason(err, timeoutMs));
+  }
+  if (isGatewayError(asked.status)) {
+    return unavailable(asked, `The address answers, but the paid server behind it does not (HTTP ${asked.status}).`);
+  }
   if (asked.ok) {
     return outcome("completed_unpaid", asked, { credential_sent: false, data: asked.body });
   }
@@ -999,7 +1026,7 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   try {
     paid = await postOnce(fetchImpl, endpointUrl, { ...headers, ...credential.headers }, body, timeoutMs);
   } catch (err) {
-    return outcome("payment_unconfirmed", null, { ...sent, error: err?.message || String(err), next_step: AFTER_SENDING });
+    return outcome("payment_unconfirmed", null, { ...sent, error: noAnswerReason(err, timeoutMs), next_step: AFTER_SENDING });
   }
   if (paid.status === 402) {
     return outcome("payment_refused", paid, { ...sent, error: paid.body, next_step: AFTER_SENDING });

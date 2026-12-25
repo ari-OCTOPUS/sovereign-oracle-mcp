@@ -226,7 +226,7 @@ export class McpStdioServer {
           },
           serverInfo: this.serverInfo,
           instructions:
-            "Sovereign Oracle MCP exposes 2 FREE tools (funding_arb_preview, x402_endpoint_probe) with zero auth friction, plus 5 paid Pro tools backed by https://x402.master-painting.com. Paid tools ask the server for the live x402/MPP price first. They send a payment credential (SOVEREIGN_PAYMENT_HEADER, SOVEREIGN_AUTHORIZATION_PAYMENT or a per-call argument) only when the price and the signed amount are within the limit for one call. Never sign a new payment after payment_refused, payment_unconfirmed or upstream_error with credential_sent true before the first payment has been checked.",
+            "Sovereign Oracle MCP exposes 2 FREE tools (funding_arb_preview, x402_endpoint_probe) with zero auth friction, plus 5 paid Pro tools that need the server at https://x402.master-painting.com. While that server is off they answer server_unavailable, and no payment is asked for or sent. Paid tools ask the server for the live x402/MPP price first. They send a payment credential (SOVEREIGN_PAYMENT_HEADER, SOVEREIGN_AUTHORIZATION_PAYMENT or a per-call argument) only when the price and the signed amount are within the limit for one call. Never sign a new payment after payment_refused, payment_unconfirmed or upstream_error with credential_sent true before the first payment has been checked.",
         });
         return;
       }
@@ -271,6 +271,7 @@ export class McpStdioServer {
         let isError = false;
         try {
           payload = await executeTool(toolName, toolArgs, this.toolConfig);
+          isError = payload.status === "server_unavailable";
         } catch (err) {
           payload = { error: err?.message || String(err), tool: toolName };
           isError = true;
