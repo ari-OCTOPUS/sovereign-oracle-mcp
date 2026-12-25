@@ -1,6 +1,6 @@
 {
   "name": "sovereign-oracle-mcp",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Zero-dependency MCP server & OpenClaw skill for live no-KYC perp funding arbitrage, x402/MPP endpoint auditing, Base token rug forensics, ERC-8183 escrow evaluation, and Ed25519-attested Python sandbox verification.",
   "type": "module",
   "main": "./src/mcp_server.mjs",
@@ -14,6 +14,7 @@
   "files": [
     "bin/",
     "src/",
+    "satellite.json",
     "SKILL.md",
     "README.md",
     "package.json"
@@ -21,7 +22,7 @@
   "scripts": {
     "start": "node ./bin/cli.mjs",
     "list-tools": "node ./bin/cli.mjs --list-tools",
-    "test": "node --test ./test/mcp.test.mjs"
+    "test": "node --test"
   },
   "engines": {
     "node": ">=18.18.0"

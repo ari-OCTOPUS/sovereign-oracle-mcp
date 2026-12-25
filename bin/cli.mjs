@@ -3,10 +3,10 @@
  * CLI entrypoint for sovereign-oracle-mcp
  *
  * Usage:
- *   npx -y sovereign-oracle-mcp              # Start MCP JSON-RPC 2.0 server over stdio
- *   npx -y sovereign-oracle-mcp --list-tools # Print registered tools & pricing
- *   npx -y sovereign-oracle-mcp --version    # Print version
- *   npx -y sovereign-oracle-mcp --help       # Print help
+ *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0               # Start MCP JSON-RPC 2.0 server over stdio
+ *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --list-tools  # Print registered tools & pricing
+ *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --version     # Print version
+ *   npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0 --help        # Print help
  */
 
 import { createMcpServer } from "../src/mcp_server.mjs";
@@ -35,9 +35,12 @@ USAGE:
   sovereign-oracle-mcp --help         Show this help message
 
 ENVIRONMENT VARIABLES:
-  SOVEREIGN_ORACLE_URL             Upstream oracle base URL (default: ${DEFAULT_ORACLE_BASE_URL})
+  SOVEREIGN_ORACLE_URL             Upstream oracle base URL, https only (default: ${DEFAULT_ORACLE_BASE_URL})
   SOVEREIGN_PAYMENT_HEADER         Signed x402 payload sent as X-Payment & PAYMENT-SIGNATURE
   SOVEREIGN_AUTHORIZATION_PAYMENT  Tempo MPP credential sent as Authorization: Payment <token>
+  SOVEREIGN_MAX_PRICE_USD          The most one paid call may cost (default: the tool's listed price)
+  SOVEREIGN_STOP_FILE              Full path of a stop file. While it exists, no tool sends anything
+  SOVEREIGN_ALLOW_PRIVATE_URLS     1 lets the probe tool reach private addresses (for tests only)
   HYPERLIQUID_API_URL              Override Hyperliquid info API URL
   LIGHTER_FUNDING_URL              Override Lighter funding-rates API URL
 `;

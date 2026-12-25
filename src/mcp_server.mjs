@@ -14,6 +14,7 @@
  *   - resources/list, prompts/list
  */
 
+import { hideCredentials } from "./payments.mjs";
 import { PACKAGE_VERSION, TOOL_DEFINITIONS, executeTool } from "./tools.mjs";
 
 const SUPPORTED_PROTOCOL_VERSIONS = new Set([
@@ -225,7 +226,7 @@ export class McpStdioServer {
           },
           serverInfo: this.serverInfo,
           instructions:
-            "Sovereign Oracle MCP exposes 2 FREE tools (funding_arb_preview, x402_endpoint_probe) with zero auth friction, plus 5 paid Pro tools backed by https://x402.master-painting.com. Paid tools transparently return live x402/MPP HTTP 402 quotes or pass through X-Payment / Authorization: Payment via SOVEREIGN_PAYMENT_HEADER or per-call arguments.",
+            "Sovereign Oracle MCP exposes 2 FREE tools (funding_arb_preview, x402_endpoint_probe) with zero auth friction, plus 5 paid Pro tools backed by https://x402.master-painting.com. Paid tools ask the server for the live x402/MPP price first. They send a payment credential (SOVEREIGN_PAYMENT_HEADER, SOVEREIGN_AUTHORIZATION_PAYMENT or a per-call argument) only when the price and the signed amount are within the limit for one call. Never sign a new payment after payment_refused, payment_unconfirmed or upstream_error with credential_sent true before the first payment has been checked.",
         });
         return;
       }
@@ -266,34 +267,21 @@ export class McpStdioServer {
           return;
         }
 
+        let payload;
+        let isError = false;
         try {
-          const result = await executeTool(toolName, toolArgs, this.toolConfig);
-          this._sendResult(msg.id, {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(result, null, 2),
-              },
-            ],
-            structuredContent: result,
-            isError: false,
-          });
+          payload = await executeTool(toolName, toolArgs, this.toolConfig);
         } catch (err) {
-          const errPayload = {
-            error: err?.message || String(err),
-            tool: toolName,
-          };
-          this._sendResult(msg.id, {
-            content: [
-              {
-                type: "text",
-                text: JSON.stringify(errPayload, null, 2),
-              },
-            ],
-            structuredContent: errPayload,
-            isError: true,
-          });
+          payload = { error: err?.message || String(err), tool: toolName };
+          isError = true;
         }
+        // The answer goes into a chat, so a credential in it is hidden, whoever put it there.
+        const text = hideCredentials(JSON.stringify(payload, null, 2), toolArgs, this.toolConfig);
+        this._sendResult(msg.id, {
+          content: [{ type: "text", text }],
+          structuredContent: JSON.parse(text),
+          isError,
+        });
         return;
       }
 

@@ -16,12 +16,24 @@
 import dns from "node:dns/promises";
 import net from "node:net";
 
-export const PACKAGE_VERSION = "1.0.0";
+import { refuseIfStopped, sydneyTime } from "./host.mjs";
+import {
+  livePricesUsd,
+  paidEndpointUrl,
+  parseX402Quote,
+  priceLimitUsd,
+  selectCredential,
+  signedAmountUsd,
+} from "./payments.mjs";
+
+export { decodeBase64Json, parseWwwAuthenticatePayment, parseX402Quote } from "./payments.mjs";
+
+export const PACKAGE_VERSION = "1.1.0";
 export const DEFAULT_ORACLE_BASE_URL = "https://x402.master-painting.com";
 export const DEFAULT_HYPERLIQUID_URL = "https://api.hyperliquid.xyz/info";
 export const DEFAULT_LIGHTER_URL = "https://mainnet.zklighter.elliot.ai/api/v1/funding-rates";
 
-const USER_AGENT = `sovereign-oracle-mcp/${PACKAGE_VERSION} (+https://x402.master-painting.com)`;
+const USER_AGENT = `sovereign-oracle-mcp/${PACKAGE_VERSION} (+https://github.com/ari-OCTOPUS/sovereign-oracle-mcp)`;
 const SYBIL_HOSTS = new Set(["centralcity.ai", "www.centralcity.ai"]);
 const MAX_REDIRECT_HOPS = 3;
 
@@ -34,12 +46,12 @@ const PAYMENT_ARG_PROPS = {
   payment_header: {
     type: "string",
     description:
-      "Optional signed x402 v2 payment payload for X-Payment / PAYMENT-SIGNATURE header (overrides SOVEREIGN_PAYMENT_HEADER env var).",
+      "Optional signed x402 v2 payment payload for X-Payment / PAYMENT-SIGNATURE header. Give this or authorization_payment, not both. Either one, even empty, switches the credentials from the environment off for this call. Sent only when the live price and the signed amount are within the limit.",
   },
   authorization_payment: {
     type: "string",
     description:
-      "Optional Tempo MPP credential for 'Authorization: Payment ...' header (overrides SOVEREIGN_AUTHORIZATION_PAYMENT env var).",
+      "Optional Tempo MPP credential for 'Authorization: Payment ...' header. Give this or payment_header, not both. Same rules as payment_header.",
   },
 };
 
@@ -503,117 +515,6 @@ export async function safeFetch(
   throw new Error(`Too many redirects (exceeded ${maxHops} hops)`);
 }
 
-/* ------------------------- x402 & MPP Header Decoders ------------------------- */
-
-export function decodeBase64Json(rawHeader) {
-  if (!rawHeader || typeof rawHeader !== "string") return null;
-  const trimmed = rawHeader.trim();
-  if (!trimmed) return null;
-  // Some servers may send raw JSON directly; handle gracefully
-  if (trimmed.startsWith("{")) {
-    try {
-      return JSON.parse(trimmed);
-    } catch {
-      return null;
-    }
-  }
-  const normalized = trimmed.replace(/-/g, "+").replace(/_/g, "/");
-  const padded = normalized + "=".repeat((4 - (normalized.length % 4)) % 4);
-  try {
-    const decoded = Buffer.from(padded, "base64").toString("utf8");
-    return JSON.parse(decoded);
-  } catch {
-    return null;
-  }
-}
-
-export function parseWwwAuthenticatePayment(headerValue) {
-  if (!headerValue || typeof headerValue !== "string") {
-    return { present: false, raw: "", params: {} };
-  }
-  const idx = headerValue.search(/\bPayment\b/i);
-  if (idx === -1) {
-    return { present: false, raw: headerValue, params: {} };
-  }
-  const segment = headerValue.slice(idx + "Payment".length).trim();
-  const params = {};
-  const kvRe = /([a-zA-Z0-9_-]+)\s*=\s*(?:"([^"]*)"|([^,\s]+))/g;
-  let m;
-  while ((m = kvRe.exec(segment)) !== null) {
-    params[m[1]] = m[2] !== undefined ? m[2] : m[3];
-  }
-  return {
-    present: true,
-    raw: headerValue,
-    params,
-  };
-}
-
-export function parseX402Quote(headers, bodyJson = null) {
-  const prHeader =
-    headers.get("payment-required") ||
-    headers.get("x-payment-required") ||
-    "";
-  const wwwAuth = headers.get("www-authenticate") || "";
-  const mpp = parseWwwAuthenticatePayment(wwwAuth);
-
-  let decoded = decodeBase64Json(prHeader);
-  let quoteSource = prHeader ? "header" : "none";
-  if (!decoded && bodyJson && typeof bodyJson === "object") {
-    if (Array.isArray(bodyJson.accepts) || bodyJson.x402Version !== undefined) {
-      decoded = bodyJson;
-      quoteSource = "body";
-    }
-  }
-
-  let x402Compliant = false;
-  let protocolVersion = null;
-  let network = "";
-  let asset = "";
-  let scheme = "";
-  let amountAtomic = "";
-  let priceUsd = null;
-  let payTo = "";
-  let hasBazaar = false;
-  let acceptsCount = 0;
-
-  if (decoded && typeof decoded === "object") {
-    protocolVersion = decoded.x402Version ?? null;
-    const accepts = Array.isArray(decoded.accepts) ? decoded.accepts : [];
-    acceptsCount = accepts.length;
-    if (accepts.length > 0 && typeof accepts[0] === "object" && accepts[0] !== null) {
-      const first = accepts[0];
-      scheme = String(first.scheme || "");
-      network = String(first.network || "");
-      asset = String(first.asset || "");
-      amountAtomic = String(first.amount ?? first.maxAmountRequired ?? "");
-      payTo = String(first.payTo || "");
-      if (/^\d+$/.test(amountAtomic)) {
-        priceUsd = Number((Number(amountAtomic) / 1_000_000).toFixed(6));
-      }
-      hasBazaar = Boolean(decoded.extensions && typeof decoded.extensions === "object" && "bazaar" in decoded.extensions);
-      x402Compliant = Boolean(network && amountAtomic && payTo);
-    }
-  }
-
-  return {
-    quote_source: quoteSource,
-    x402_compliant: x402Compliant,
-    protocol_version: protocolVersion,
-    scheme,
-    network,
-    asset,
-    amount_atomic: amountAtomic,
-    price_usd: priceUsd,
-    pay_to: payTo,
-    accepts_count: acceptsCount,
-    has_bazaar_extension: hasBazaar,
-    mpp_header_present: mpp.present,
-    mpp_challenge: mpp.present ? mpp.params : null,
-    raw_decoded_quote: decoded,
-  };
-}
-
 /* ------------------------- FREE TOOL 1: funding_arb_preview ------------------------- */
 
 async function fetchHyperliquidFunding(url, fetchImpl, timeoutMs) {
@@ -776,11 +677,13 @@ export async function runFundingArbPreview(args = {}, config = {}) {
 
   opportunities.sort((a, b) => b.gross_apr_pct - a.gross_apr_pct || a.breakeven_hours_maker - b.breakeven_hours_maker);
   const scanMs = Number((performance.now() - t0).toFixed(2));
+  const now = new Date();
 
   return {
     tool: "funding_arb_preview",
     tier: "free_preview",
-    timestamp_utc: new Date().toISOString(),
+    timestamp_sydney: sydneyTime(now),
+    timestamp_utc: now.toISOString(),
     venues_scanned: ["hyperliquid", "lighter"],
     venue_status: venueStatus,
     filters: { min_apr_pct: minAprPct, min_volume_usd: minVolumeUsd, max_results: maxResults },
@@ -939,34 +842,19 @@ export async function runX402EndpointProbe(args = {}, config = {}) {
 
 /* ------------------------- 5 PAID PRO TOOLS ROUTER ------------------------- */
 
-function buildPaidRequestHeaders(args, config) {
-  const headers = {
-    "Content-Type": "application/json",
-    Accept: "application/json",
-    "User-Agent": USER_AGENT,
-  };
+const HOW_TO_PAY = {
+  x402: {
+    x402_option:
+      "Sign an EIP-3009 USDC transferWithAuthorization matching x402_quote, base64-encode the x402 payment payload, and pass it via the tool argument 'payment_header' or env var SOVEREIGN_PAYMENT_HEADER.",
+  },
+  mpp: {
+    mpp_option:
+      "Or sign a Tempo MPP credential matching mpp_challenge and pass it via 'authorization_payment' or env var SOVEREIGN_AUTHORIZATION_PAYMENT (sent as 'Authorization: Payment ...').",
+  },
+};
 
-  const envPayment = config.paymentHeader ?? process.env.SOVEREIGN_PAYMENT_HEADER ?? "";
-  const envAuthPayment = config.authorizationPayment ?? process.env.SOVEREIGN_AUTHORIZATION_PAYMENT ?? "";
-
-  const paymentRaw = String(args.payment_header || envPayment || "").trim();
-  const authPaymentRaw = String(args.authorization_payment || envAuthPayment || "").trim();
-
-  if (paymentRaw) {
-    if (/^Payment\s+/i.test(paymentRaw)) {
-      headers["Authorization"] = paymentRaw;
-    } else {
-      headers["X-Payment"] = paymentRaw;
-      headers["PAYMENT-SIGNATURE"] = paymentRaw;
-    }
-  }
-  if (authPaymentRaw) {
-    headers["Authorization"] = /^Payment\s+/i.test(authPaymentRaw)
-      ? authPaymentRaw
-      : `Payment ${authPaymentRaw}`;
-  }
-  return headers;
-}
+const AFTER_SENDING =
+  "The credential was sent, so the payment may have been taken. Check the wallet or the seller's receipt before you sign another one.";
 
 function stripPaymentArgs(args) {
   const clean = {};
@@ -977,6 +865,59 @@ function stripPaymentArgs(args) {
   return clean;
 }
 
+/** One POST to the paid server. The time limit covers the whole answer, and a redirect is never followed. */
+async function postOnce(fetchImpl, url, headers, body, timeoutMs) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetchImpl(url, { method: "POST", headers, body, redirect: "manual", signal: controller.signal });
+    const rawText = await resp.text();
+    let parsedBody = null;
+    try {
+      parsedBody = rawText ? JSON.parse(rawText) : null;
+    } catch {
+      parsedBody = { raw_text: rawText.slice(0, 4000) };
+    }
+    return { status: resp.status, ok: resp.ok, headers: resp.headers, body: parsedBody };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+/** Why an amount must not be paid, as {status, reason}, or null when it is within the limit. */
+function priceProblem(label, usd, limitUsd) {
+  if (usd === null) {
+    return { status: "price_unknown", reason: `${label} can't be read in US dollars.` };
+  }
+  if (usd > limitUsd) {
+    return { status: "price_above_limit", reason: `${label} is $${usd}, above the limit of $${limitUsd} for one call.` };
+  }
+  return null;
+}
+
+function describeQuote(quote, headers) {
+  return {
+    x402_quote: {
+      x402_compliant: quote.x402_compliant,
+      protocol_version: quote.protocol_version,
+      scheme: quote.scheme,
+      network: quote.network,
+      asset: quote.asset,
+      amount_atomic: quote.amount_atomic,
+      pay_to: quote.pay_to,
+      has_bazaar_extension: quote.has_bazaar_extension,
+      raw: quote.raw_decoded_quote,
+    },
+    mpp_challenge: quote.mpp_challenge,
+    payment_required_header: headers.get("payment-required") || headers.get("x-payment-required") || null,
+    www_authenticate_header: headers.get("www-authenticate") || null,
+  };
+}
+
+/**
+ * Asks for the price first, without a credential. The credential goes out only when the live
+ * price and the signed amount are within the limit, and only to the configured server.
+ */
 export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   const route = PAID_ROUTE_MAP[toolName];
   if (!route) {
@@ -984,101 +925,103 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   }
 
   const oracleBaseUrl = (config.oracleBaseUrl || process.env.SOVEREIGN_ORACLE_URL || DEFAULT_ORACLE_BASE_URL).replace(/\/+$/, "");
-  const endpointUrl = `${oracleBaseUrl}${route.path}`;
+  const endpointUrl = paidEndpointUrl(oracleBaseUrl, route.path);
+  const credential = selectCredential(args, config);
+  const limitUsd = priceLimitUsd(route.listedPriceUsd, config);
   const fetchImpl = config.fetchImpl || globalThis.fetch;
   const timeoutMs = config.timeoutMs || 20000;
 
-  const headers = buildPaidRequestHeaders(args, config);
-  const bodyPayload = stripPaymentArgs(args);
+  const headers = {
+    "Content-Type": "application/json",
+    Accept: "application/json",
+    "User-Agent": USER_AGENT,
+  };
+  const body = JSON.stringify(stripPaymentArgs(args));
 
   const t0 = performance.now();
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
-  let resp;
-  try {
-    resp = await fetchImpl(endpointUrl, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(bodyPayload),
-      signal: controller.signal,
-    });
-  } finally {
-    clearTimeout(timer);
-  }
-  const latencyMs = Number((performance.now() - t0).toFixed(2));
-
-  const rawText = await resp.text();
-  let parsedBody = null;
-  try {
-    parsedBody = rawText ? JSON.parse(rawText) : null;
-  } catch {
-    parsedBody = { raw_text: rawText.slice(0, 4000) };
-  }
-
-  if (resp.status === 402) {
-    const quote = parseX402Quote(resp.headers, parsedBody);
-    return {
-      status: "payment_required",
-      tool: toolName,
-      endpoint: endpointUrl,
-      http_status: 402,
-      listed_price_usd: route.listedPriceUsd,
-      live_price_usd: quote.price_usd ?? route.listedPriceUsd,
-      x402_quote: {
-        x402_compliant: quote.x402_compliant,
-        protocol_version: quote.protocol_version,
-        scheme: quote.scheme,
-        network: quote.network,
-        asset: quote.asset,
-        amount_atomic: quote.amount_atomic,
-        pay_to: quote.pay_to,
-        has_bazaar_extension: quote.has_bazaar_extension,
-        raw: quote.raw_decoded_quote,
-      },
-      mpp_challenge: quote.mpp_challenge,
-      payment_required_header: resp.headers.get("payment-required") || resp.headers.get("x-payment-required") || null,
-      www_authenticate_header: resp.headers.get("www-authenticate") || null,
-      latency_ms: latencyMs,
-      how_to_pay: {
-        x402_option:
-          "Sign an EIP-3009 USDC transferWithAuthorization matching x402_quote, base64-encode the x402 payment payload, and pass it via the tool argument 'payment_header' or env var SOVEREIGN_PAYMENT_HEADER.",
-        mpp_option:
-          "Or sign a Tempo MPP credential matching mpp_challenge and pass it via 'authorization_payment' or env var SOVEREIGN_AUTHORIZATION_PAYMENT (sent as 'Authorization: Payment ...').",
-      },
-    };
-  }
-
-  if (!resp.ok) {
-    return {
-      status: "upstream_error",
-      tool: toolName,
-      endpoint: endpointUrl,
-      http_status: resp.status,
-      latency_ms: latencyMs,
-      error: parsedBody,
-    };
-  }
-
-  const paymentReceipt =
-    resp.headers.get("payment-response") ||
-    resp.headers.get("x-payment-response") ||
-    resp.headers.get("payment-receipt") ||
-    null;
-
-  return {
-    status: "settled",
+  const outcome = (status, answer, details) => ({
+    status,
     tool: toolName,
     endpoint: endpointUrl,
-    http_status: resp.status,
-    latency_ms: latencyMs,
-    payment_receipt_header: paymentReceipt,
-    data: parsedBody,
-  };
+    http_status: answer?.status ?? null,
+    ...details,
+    latency_ms: Number((performance.now() - t0).toFixed(2)),
+  });
+
+  const asked = await postOnce(fetchImpl, endpointUrl, headers, body, timeoutMs);
+  if (asked.ok) {
+    return outcome("completed_unpaid", asked, { credential_sent: false, data: asked.body });
+  }
+  if (asked.status !== 402) {
+    return outcome("upstream_error", asked, { credential_sent: false, error: asked.body });
+  }
+
+  const quote = parseX402Quote(asked.headers, asked.body);
+  const live = livePricesUsd(quote);
+  const prices = { listed_price_usd: route.listedPriceUsd, price_limit_usd: limitUsd };
+
+  if (!credential) {
+    const offered = Object.keys(live).filter((rail) => live[rail] !== undefined);
+    const payable = offered.filter((rail) => !priceProblem("", live[rail], limitUsd));
+    const livePriceUsd = live[payable[0] ?? offered[0]] ?? null;
+    const problem = payable.length ? null : priceProblem("The live price", livePriceUsd, limitUsd);
+    return outcome("payment_required", asked, {
+      credential_sent: false,
+      ...prices,
+      live_price_usd: livePriceUsd,
+      warning: problem && `${problem.reason} Do not sign a payment for it: it would not be sent.`,
+      ...describeQuote(quote, asked.headers),
+      how_to_pay: payable.length ? Object.assign({}, ...payable.map((rail) => HOW_TO_PAY[rail])) : null,
+    });
+  }
+
+  // A server that names a price only in its x402 quote still says what this call costs.
+  const livePriceUsd = (credential.rail === "mpp" && live.mpp !== undefined ? live.mpp : live.x402) ?? null;
+  const signedUsd = signedAmountUsd(credential);
+  Object.assign(prices, { live_price_usd: livePriceUsd, signed_amount_usd: signedUsd ?? null });
+
+  const problem =
+    priceProblem("The live price", livePriceUsd, limitUsd) ??
+    (signedUsd === undefined ? null : priceProblem("The signed amount", signedUsd, limitUsd));
+  if (problem) {
+    return outcome(problem.status, asked, {
+      credential_sent: false,
+      reason: `${problem.reason} The payment credential was not sent.`,
+      ...prices,
+      ...describeQuote(quote, asked.headers),
+    });
+  }
+
+  refuseIfStopped(config); // a stop may have come since the price question
+
+  const sent = { credential_sent: true, ...prices };
+  let paid;
+  try {
+    paid = await postOnce(fetchImpl, endpointUrl, { ...headers, ...credential.headers }, body, timeoutMs);
+  } catch (err) {
+    return outcome("payment_unconfirmed", null, { ...sent, error: err?.message || String(err), next_step: AFTER_SENDING });
+  }
+  if (paid.status === 402) {
+    return outcome("payment_refused", paid, { ...sent, error: paid.body, next_step: AFTER_SENDING });
+  }
+  if (!paid.ok) {
+    return outcome("upstream_error", paid, { ...sent, error: paid.body, next_step: AFTER_SENDING });
+  }
+  return outcome("settled", paid, {
+    ...sent,
+    payment_receipt_header:
+      paid.headers.get("payment-response") ||
+      paid.headers.get("x-payment-response") ||
+      paid.headers.get("payment-receipt") ||
+      null,
+    data: paid.body,
+  });
 }
 
 /* ------------------------- Master Dispatcher ------------------------- */
 
 export async function executeTool(name, args = {}, config = {}) {
+  refuseIfStopped(config);
   if (name === "funding_arb_preview") {
     return runFundingArbPreview(args, config);
   }

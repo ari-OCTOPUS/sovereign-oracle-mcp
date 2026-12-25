@@ -2,9 +2,9 @@
 
 > **Zero-dependency MCP server & OpenClaw skill** for live no-KYC perp funding arbitrage, x402 / Tempo MPP endpoint compliance probing, Base ERC-20 rug/LP forensics, ERC-8183 escrow evaluation, and Ed25519-attested Python sandbox verification.
 
-- **0 external npm dependencies** — pure Node.js ESM (`>=18.18.0`), instant cold start via `npx -y github:ari-OCTOPUS/sovereign-oracle-mcp`.
+- **0 external npm dependencies** — pure Node.js ESM (`>=18.18.0`), instant cold start via `npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0`.
 - **2 FREE Hook Tools** (zero signup, zero API key, zero payment) so any developer or agent gets immediate value on install.
-- **5 Paid Pro Tools** backed directly by [`https://x402.master-painting.com`](https://x402.master-painting.com) with transparent HTTP `402` x402 v2 & Tempo MPP quote discovery and seamless `X-Payment` / `Authorization: Payment` credential passthrough.
+- **5 Paid Pro Tools** backed directly by [`https://x402.master-painting.com`](https://x402.master-painting.com) over x402 v2 and Tempo MPP. A paid tool asks for the live price first and sends your payment credential only when the price is within the limit.
 - **SSRF-hardened** probe engine blocking loopback, cloud metadata (`169.254.169.254`), RFC 1918, IPv6 ULA/Fly 6PN, and cross-hop redirects.
 
 ---
@@ -25,10 +25,14 @@
 
 ## 1-Click & Copy-Paste Setup
 
+Every command below names one version (`#v1.1.0`). A newer version runs only after you change the number yourself. A tag can be moved, so for code that can never change, put a full commit hash in place of `v1.1.0`.
+
+Since version 12, npm fetches a package from Git only when the command allows it. `--allow-git=root` allows it for this package alone, not for dependencies (it has none).
+
 ### 1. Claude Code (CLI)
 
 ```bash
-claude mcp add sovereign-oracle -- npx -y github:ari-OCTOPUS/sovereign-oracle-mcp
+claude mcp add sovereign-oracle -- npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
 ```
 
 With an optional agent payment header pre-configured:
@@ -37,7 +41,7 @@ With an optional agent payment header pre-configured:
 claude mcp add sovereign-oracle \
   -e SOVEREIGN_ORACLE_URL=https://x402.master-painting.com \
   -e SOVEREIGN_PAYMENT_HEADER="YOUR_SIGNED_X402_BASE64_PAYLOAD" \
-  -- npx -y github:ari-OCTOPUS/sovereign-oracle-mcp
+  -- npx -y --allow-git=root github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
 ```
 
 ### 2. Cursor (`~/.cursor/mcp.json` or `.cursor/mcp.json`)
@@ -47,7 +51,7 @@ claude mcp add sovereign-oracle \
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "github:ari-OCTOPUS/sovereign-oracle-mcp"],
+      "args": ["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"],
       "env": {
         "SOVEREIGN_ORACLE_URL": "https://x402.master-painting.com"
       }
@@ -66,7 +70,7 @@ claude mcp add sovereign-oracle \
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "github:ari-OCTOPUS/sovereign-oracle-mcp"],
+      "args": ["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"],
       "env": {
         "SOVEREIGN_ORACLE_URL": "https://x402.master-painting.com"
       }
@@ -80,7 +84,7 @@ claude mcp add sovereign-oracle \
 - **Name:** `sovereign-oracle`
 - **Type:** `stdio`
 - **Command:** `npx`
-- **Arguments:** `["-y", "github:ari-OCTOPUS/sovereign-oracle-mcp"]`
+- **Arguments:** `["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"]`
 - **Environment:** `SOVEREIGN_ORACLE_URL=https://x402.master-painting.com`
 
 ### 5. OpenClaw / ClawHub
@@ -99,7 +103,7 @@ And register the stdio MCP backend in your OpenClaw MCP config:
   "mcpServers": {
     "sovereign-oracle": {
       "command": "npx",
-      "args": ["-y", "github:ari-OCTOPUS/sovereign-oracle-mcp"]
+      "args": ["-y", "--allow-git=root", "github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0"]
     }
   }
 }
@@ -109,14 +113,47 @@ And register the stdio MCP backend in your OpenClaw MCP config:
 
 ## Payment Passthrough (x402 v2 & Tempo MPP)
 
-Calling any of the 5 paid tools without payment credentials **never crashes** — it returns a structured JSON object (`status: "payment_required"`) containing the exact decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`, `extensions.bazaar`) and `mpp_challenge` from the live HTTP `402` response.
+Calling any of the 5 paid tools without a payment credential returns a structured JSON object (`status: "payment_required"`) with the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge` from the server's HTTP `402` answer.
 
-To settle a call, supply credentials either globally via environment variable or per tool call:
+To pay for a call, give one credential, either in the environment or in the tool call:
 
 | Rail | Environment Variable | Tool Argument | Outbound HTTP Header |
 |---|---|---|---|
 | **x402 v2 (Base USDC)** | `SOVEREIGN_PAYMENT_HEADER` | `payment_header` | `X-Payment` & `PAYMENT-SIGNATURE` |
 | **Tempo MPP (pathUSD)** | `SOVEREIGN_AUTHORIZATION_PAYMENT` | `authorization_payment` | `Authorization: Payment <token>` |
+
+### Rules for sending a credential
+
+- **Price first.** The tool asks for the price without the credential. It sends the credential only when the live price and the signed amount are both within the limit.
+- **Limit.** One call may cost at most the tool's listed price. Only the person who runs the server can change that, with `SOVEREIGN_MAX_PRICE_USD`. `0` blocks every payment.
+- **Unknown means no.** A price in another token or on another network, or a credential without a readable amount, is not paid. The one exception is a credential that can't be opened at all: there, only the live price is checked.
+- **One credential.** Two credentials for one call are refused. A payment argument, even an empty one, switches the credentials from the environment off for that call.
+- **Encrypted, one server.** The credential goes only to `SOVEREIGN_ORACLE_URL`, which must be `https://` (plain `http://` works only for this machine). Redirects are not followed.
+- **Not in the chat.** The credential is taken out of the tool's answer, even when it is malformed or when the server sends it back unchanged.
+
+| `status` | Meaning | `credential_sent` |
+|---|---|---|
+| `payment_required` | The price. `warning` says when it is above the limit or unknown: do not sign a payment then. | `false` |
+| `price_above_limit`, `price_unknown` | Not paid. `reason` says why. | `false` |
+| `completed_unpaid` | The server answered without asking for payment. | `false` |
+| `settled` | Paid, with the result in `data`. | `true` |
+| `payment_refused`, `payment_unconfirmed` | The credential was sent, but there is no result. The payment may have been taken: check before you sign another one. | `true` |
+| `upstream_error` | The server answered with an error or a redirect. When `credential_sent` is `true`, check before you sign another one. | either |
+
+---
+
+## Settings
+
+| Environment variable | Meaning |
+|---|---|
+| `SOVEREIGN_ORACLE_URL` | Address of the paid server. |
+| `SOVEREIGN_PAYMENT_HEADER`, `SOVEREIGN_AUTHORIZATION_PAYMENT` | Payment credential, see above. |
+| `SOVEREIGN_MAX_PRICE_USD` | The most one paid call may cost, in US dollars, such as `0.05`. |
+| `SOVEREIGN_STOP_FILE` | Full path of a stop file. While that file exists, no tool sends anything. If its folder can't be read, the tools stop as well. |
+| `SOVEREIGN_ALLOW_PRIVATE_URLS` | `1` lets the probe tool reach private addresses. For tests only. |
+| `HYPERLIQUID_API_URL`, `LIGHTER_FUNDING_URL` | Other addresses for the two public market APIs. |
+
+[`satellite.json`](./satellite.json) holds the same facts for a program that runs this module: how to start, stop and check it, which hosts it contacts, and which settings are secret.
 
 ---
 
@@ -126,8 +163,8 @@ To settle a call, supply credentials either globally via environment variable or
 # Inspect all 7 registered tools
 node ./bin/cli.mjs --list-tools
 
-# Run full automated stdio MCP + mock server test suite (zero dependencies)
-node --test ./test/mcp.test.mjs
+# Run every test (zero dependencies, local servers and made-up payments only)
+node --test
 
 # Publish to npm (when ready)
 npm publish --access public
@@ -144,7 +181,7 @@ Claude Code / Cursor / Claude Desktop / LobeHub / OpenClaw
           sovereign-oracle-mcp (zero-dep Node ESM)
             ├── FREE: funding_arb_preview ──► Hyperliquid + Lighter Public APIs
             ├── FREE: x402_endpoint_probe ──► SSRF-Hardened Live 402 Prober
-            └── PAID (x402 / MPP passthrough)
+            └── PAID (price first, then x402 / MPP within the limit)
                       └──► https://x402.master-painting.com
                              ├── /v1/base/rug-liquidity-forensics  ($0.035)
                              ├── /v1/erc8183/evaluate-deliverable  ($0.050)
@@ -152,6 +189,17 @@ Claude Code / Cursor / Claude Desktop / LobeHub / OpenClaw
                              ├── /v1/x402/seller-arbitrage-audit   ($0.025)
                              └── /v1/verify-code                   ($0.010)
 ```
+
+## Changes in 1.1.0
+
+- Paid tools ask for the price first and pay at most the listed price, unless `SOVEREIGN_MAX_PRICE_USD` says otherwise.
+- `SOVEREIGN_ORACLE_URL` must be `https://`, except on this machine.
+- Paid calls no longer follow redirects, and a call never sends two credentials.
+- An empty payment argument switches the credentials from the environment off for that call.
+- A malformed credential is refused without showing it.
+- New `status` values: `price_above_limit`, `price_unknown`, `completed_unpaid`, `payment_refused` and `payment_unconfirmed`. `live_price_usd` is `null` when the price can't be read.
+- New `SOVEREIGN_STOP_FILE`, `satellite.json` and `timestamp_sydney` (in `funding_arb_preview`).
+- Every install command names one version and works with npm 12.
 
 ## License
 
