@@ -13,7 +13,7 @@
  *   7. verify_code_sandbox      — POST /v1/verify-code ($0.010 USDC)
  */
 
-import { createHash } from "node:crypto";
+import { createHash, createHmac, randomBytes } from "node:crypto";
 
 import { checkArguments } from "./arguments.mjs";
 import { refuseIfStopped, sydneyTime } from "./host.mjs";
@@ -669,6 +669,9 @@ const ANSWER_LOST =
   `${MAYBE_TAKEN} Call this tool once more with the same arguments and the same credential: ` +
   `a credential pays only once, and this may bring the answer. ${CHECK_FIRST}`;
 
+const BOUGHT_BEFORE =
+  "This is the answer that the same credential bought before, not a new one. For a new answer, sign a new payment.";
+
 const WHILE_UNAVAILABLE =
   "No payment was sent. Do not sign one until this tool answers payment_required again. The free tools funding_arb_preview and x402_endpoint_probe work without this server.";
 
@@ -676,6 +679,17 @@ const WHILE_UNAVAILABLE =
 function stripPaymentArgs(args) {
   const { payment_header: _x402, authorization_payment: _mpp, ...others } = args;
   return Object.fromEntries(Object.entries(others).filter(([, value]) => value !== undefined && value !== null));
+}
+
+/** Only this process knows it. Without it, nobody can work out the key of a purchase. */
+const PURCHASE_SECRET = randomBytes(32);
+
+/**
+ * The Idempotency-Key of a paid call. The same call with the same credential is the same purchase, so a server that
+ * knows the key can give a lost answer once more without another charge. Another credential stands for a new purchase.
+ */
+function purchaseKey(url, credential, body) {
+  return createHmac("sha256", PURCHASE_SECRET).update(JSON.stringify([url, credential.token, body])).digest("base64url");
 }
 
 /** One POST to the paid server. The time limit covers the whole answer, and a redirect is never followed. */
@@ -836,7 +850,8 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   const sent = { credential_sent: true, ...prices };
   let paid;
   try {
-    paid = await postOnce(fetchImpl, endpointUrl, { ...headers, ...credential.headers }, body, paidTimeoutMs);
+    const paying = { ...headers, ...credential.headers, "Idempotency-Key": purchaseKey(endpointUrl, credential, body) };
+    paid = await postOnce(fetchImpl, endpointUrl, paying, body, paidTimeoutMs);
   } catch (err) {
     return outcome("payment_unconfirmed", null, { ...sent, error: noAnswerReason(err, paidTimeoutMs), next_step: ANSWER_LOST });
   }
@@ -855,6 +870,9 @@ export async function runPaidOracleTool(toolName, args = {}, config = {}) {
   if (!isPaymentReceipt(receipt)) {
     const reason = "The answer has no receipt that confirms the payment.";
     return outcome("completed_unconfirmed", paid, { ...result, reason, next_step: AFTER_SENDING });
+  }
+  if (paid.headers.get("idempotent-replayed") === "true") {
+    return outcome("settled", paid, { ...result, reason: BOUGHT_BEFORE });
   }
   return outcome("settled", paid, result);
 }

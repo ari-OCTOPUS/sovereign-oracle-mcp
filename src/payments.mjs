@@ -263,18 +263,21 @@ const USDC_ON_TEMPO = "0x20c000000000000000000000b9537d11c60e8b50";
 const OUSD_ON_TEMPO = "0x20c0000000000000000000006a37da5c996874be";
 
 /** The tokens this module can price. Each is worth one dollar and counted in millionths. */
-const DOLLAR_TOKENS = {
-  [BASE]: [USDC_ON_BASE],
-  [TEMPO]: [PATH_USD, USDC_ON_TEMPO, OUSD_ON_TEMPO],
-};
+const DOLLAR_TOKENS = new Map([
+  [BASE, [USDC_ON_BASE]],
+  [TEMPO, [PATH_USD, USDC_ON_TEMPO, OUSD_ON_TEMPO]],
+]);
 
 const isGiven = (value) => value !== undefined && value !== null;
+const isObject = (value) => typeof value === "object" && value !== null && !Array.isArray(value);
 
 /** Dollars for an amount of a token. null when the network, the token or the amount can't be read. */
 function toUsd(network, token, amount) {
   const chain = network === "base" ? BASE : network; // x402 version 1 says "base"
-  if (!DOLLAR_TOKENS[chain]?.includes(String(token).toLowerCase())) return null;
-  return /^(\d+|0x[0-9a-f]+)$/i.test(String(amount)) ? Number(amount) / 1_000_000 : null;
+  if (typeof token !== "string" || !DOLLAR_TOKENS.get(chain)?.includes(token.toLowerCase())) return null;
+  // A list with one number in it looks like that number to JavaScript, but no other program would pay it.
+  if (typeof amount === "object" || !/^(\d+|0x[0-9a-f]+)$/i.test(String(amount))) return null;
+  return Number(amount) / 1_000_000;
 }
 
 /** The highest of several prices. null when there is none, or when one of them is unknown. */
@@ -298,7 +301,7 @@ function tempoChallengeUsd(challenge) {
   if (!fields) return null;
   const { method, intent = "charge", request, amount, currency, chainid } = fields;
   const details = isGiven(request) ? decodeBase64Json(request) : {};
-  if (method !== "tempo" || intent !== "charge" || !details) return null;
+  if (method !== "tempo" || intent !== "charge" || !isObject(details) || !isObject(details.methodDetails ?? {})) return null;
   const chain = `eip155:${details.methodDetails?.chainId ?? chainid ?? 4217}`;
   if (chain !== TEMPO) return null;
   const amounts = [details.amount, amount].filter(isGiven);

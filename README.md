@@ -168,6 +168,7 @@ To pay for a call, give one credential, either in the environment or in the tool
 - **Encrypted, one server.** The credential goes only to `SOVEREIGN_ORACLE_URL`, which must be `https://` (plain `http://` works only for this machine). Redirects are not followed.
 - **Not in the chat.** The credential is taken out of the tool's answer, even when it is malformed or when the server sends it back unchanged.
 - **Time.** The price must come within 20 seconds. For an answer that is paid for, the tool waits two minutes.
+- **One key for each purchase.** A paid call carries an `Idempotency-Key`, made from the address, the arguments, the credential and a random secret that stays in this process. If the answer gets lost and you make the same call once more, the server can tell that it is the same purchase, and give the same answer without another charge. After a restart, the key is a different one.
 
 | `status` | Meaning | `credential_sent` |
 |---|---|---|
@@ -175,7 +176,7 @@ To pay for a call, give one credential, either in the environment or in the tool
 | `payment_required` | The price. `warning` says when it is above the limit or unknown: do not sign a payment then. | `false` |
 | `price_above_limit`, `price_unknown` | Not paid. `reason` says why. | `false` |
 | `completed_unpaid` | The server answered without asking for payment. | `false` |
-| `settled` | Paid: the server's receipt says so. The result is in `data`. | `true` |
+| `settled` | Paid: the server's receipt says so. The result is in `data`. When it is an answer that the same credential bought before, `reason` says so. | `true` |
 | `completed_unconfirmed` | The result is in `data`, but no receipt confirms the payment. It may have been taken: check before you sign another one. | `true` |
 | `payment_refused` | The credential was sent, and the server asked for payment again. There is no result. Check before you sign another one. | `true` |
 | `payment_unconfirmed` | The credential was sent, but no full answer came. The payment may have been taken. Make the same call once more with the same credential: it pays only once, and this may bring the answer. Check before you sign another one. | `true` |
@@ -237,6 +238,8 @@ Claude Code / Cursor / Claude Desktop / LobeHub / OpenClaw
 - `funding_arb_preview` no longer lists spreads that nobody can earn: in markets that Lighter has closed, between two coins that only share a name (new: `same_name_other_price`), and between equal rates. `min_volume_usd` holds for both markets; before, it held only for Hyperliquid's. New: `lighter_vol_24h_usd`, and a `warning` when a venue gives nothing to compare.
 - Only a small `k` in a market's name means a thousand. Before, coins such as KITE lost their K.
 - For an answer that is paid for, the tools wait two minutes. Before, they gave up after 20 seconds, although the server may need longer. When no answer comes, `next_step` says how to ask for it without a second payment.
+- A paid call carries an `Idempotency-Key`, so that a server which knows such keys can give a lost answer once more.
+- A price inside a list, or a Tempo offer whose details aren't an object, counts as unknown. Before, it was read as a price.
 - The descriptions of the tools say what they do, and no more.
 - For code that imports `./tools`: `timeoutMs` limits only the price question of a paid tool, and `paidTimeoutMs` the paid call. `parseX402Quote` also returns `header_offers`.
 
