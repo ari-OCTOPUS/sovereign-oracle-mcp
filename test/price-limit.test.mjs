@@ -83,14 +83,18 @@ for (const [name, credential] of [
   });
 }
 
-test("one expensive way to pay among cheap ones is enough to stop", async (t) => {
-  const quote = quote402([option("10000"), option("500000000")]);
-  const { data, sent } = await callWithQuote(t, quote, PAY_1_CENT);
+for (const [name, quote] of [
+  ["in one header", quote402([option("10000"), option("500000000")])],
+  ["in two headers", quote402([option("10000")], { "X-PAYMENT-REQUIRED": base64({ accepts: [option("500000000")] }) })],
+]) {
+  test(`one expensive way to pay among cheap ones is enough to stop (${name})`, async (t) => {
+    const { data, sent } = await callWithQuote(t, quote, PAY_1_CENT);
 
-  assert.deepEqual(sent, []);
-  assert.equal(data.status, "price_above_limit");
-  assert.equal(data.live_price_usd, 500);
-});
+    assert.deepEqual(sent, []);
+    assert.equal(data.status, "price_above_limit");
+    assert.equal(data.live_price_usd, 500);
+  });
+}
 
 test("without a credential, a price above the limit comes with a warning and no payment steps", async (t) => {
   const { data } = await callWithQuote(t, quote402([option("500000000")]), {});
@@ -121,10 +125,16 @@ for (const [name, quote] of [
   ["an amount that is not a whole number", quote402([option("0.01")])],
   ["a negative amount", quote402([option("-10000")])],
   ["two different amounts", quote402([option("10000", { maxAmountRequired: "500000000" })])],
+  ["a list of amounts", quote402([option(["10000"])])],
+  ["a list of networks", quote402([option("10000", { network: ["eip155:8453"] })])],
+  ["a network named like a part of JavaScript", quote402([option("10000", { network: "constructor" })])],
+  ["a list of tokens", quote402([option("10000", { asset: [USDC_ON_BASE] })])],
   ["one readable and one unreadable way to pay", quote402([option("10000"), option("10000", { network: "solana:x" })])],
   ["no way to pay", quote402([])],
   ["a way to pay that is not an object", quote402(["free"])],
   ["no quote at all", { status: 402, body: { error: "Payment Required" } }],
+  ["a header that can't be read, over a cheap quote in the body", { ...quote402([]), headers: { "PAYMENT-REQUIRED": "%%%" }, body: { accepts: [option("10000")] } }],
+  ["a second header that can't be read", quote402([option("10000")], { "X-PAYMENT-REQUIRED": "%%%" })],
 ]) {
   test(`unknown price (${name}): the credential is not sent and no price is made up`, async (t) => {
     const { data, sent } = await callWithQuote(t, quote, PAY_1_CENT);
@@ -251,6 +261,9 @@ for (const [name, params] of [
   ["no amount", { chainId: "4217" }],
   ["two different amounts", { amount: "10000", request: tempoRequest("500000000") }],
   ["a request that can't be read", { amount: "10000", request: "%%%" }],
+  ["a request that is a list", { amount: "10000", request: base64url([1]) }],
+  ["details that are a word", { request: tempoRequest("10000", { methodDetails: "mainnet" }) }],
+  ["a list of amounts", { request: tempoRequest(["10000"]) }],
   ["an unknown token", { request: tempoRequest("10000", { currency: "0x20c0000000000000000000000000000000000009" }) }],
   ["a test network", { chainId: "42431", amount: "10000" }],
   ["a test network in the request object", { request: tempoRequest("10000", { methodDetails: { chainId: 42431 } }) }],
@@ -455,6 +468,9 @@ for (const name of ["max_price_usd", "price_limit_usd", "maxPriceUsd", "SOVEREIG
 
 /* ---------------------------- after the credential was sent ---------------------------- */
 
+const ONCE_MORE = /once more with the same arguments and the same credential/;
+const CHECK_FIRST = /before you sign another/;
+
 test("a refused payment is not reported as a new invoice", async (t) => {
   const oracle = await serve(t, () => quote402([option("10000")]));
 
@@ -462,7 +478,8 @@ test("a refused payment is not reported as a new invoice", async (t) => {
 
   assert.equal(data.status, "payment_refused");
   assert.equal(data.credential_sent, true);
-  assert.match(data.next_step, /before you sign another/i);
+  assert.match(data.next_step, CHECK_FIRST);
+  assert.doesNotMatch(data.next_step, ONCE_MORE);
   assert.equal(data.how_to_pay, undefined);
 });
 
@@ -476,7 +493,8 @@ test("an error after the credential was sent says that the payment may have been
   assert.equal(data.status, "upstream_error");
   assert.equal(data.http_status, 503);
   assert.equal(data.credential_sent, true);
-  assert.match(data.next_step, /before you sign another/i);
+  assert.match(data.next_step, ONCE_MORE);
+  assert.match(data.next_step, CHECK_FIRST);
 });
 
 for (const failure of ["cut", "hang"]) {
@@ -486,15 +504,97 @@ for (const failure of ["cut", "hang"]) {
     const result = await runPaidOracleTool(
       TOOL,
       { ...ARGS, ...PAY_1_CENT },
-      { oracleBaseUrl: oracle.url, timeoutMs: 500 }
+      { oracleBaseUrl: oracle.url, paidTimeoutMs: 500 }
     );
 
     assert.equal(result.status, "payment_unconfirmed");
     assert.equal(result.credential_sent, true);
     assert.match(result.error, /the paid server did not answer/i);
-    assert.match(result.next_step, /before you sign another/i);
+    assert.match(result.next_step, ONCE_MORE);
+    assert.match(result.next_step, CHECK_FIRST);
   });
 }
+
+test("a call that is made once more sends exactly the same request, and shows the answer that comes then", async (t) => {
+  const answers = ["cut", paid200({ stdout: "1" })];
+  const oracle = await serve(t, (request) => (request.paid ? answers.shift() : quote402([option("10000")])));
+  const call = () => runPaidOracleTool(TOOL, { ...ARGS, ...PAY_1_CENT }, { oracleBaseUrl: oracle.url });
+
+  const [lost, found] = [await call(), await call()];
+
+  assert.equal(lost.status, "payment_unconfirmed");
+  assert.equal(found.status, "settled");
+  assert.deepEqual(found.data, { stdout: "1" });
+  const [first, second] = withCredential(oracle.requests).map(({ text, headers }) => ({
+    text,
+    credential: headers["payment-signature"],
+    digest: headers["content-digest"],
+    key: headers["idempotency-key"],
+  }));
+  assert.deepEqual(second, first);
+});
+
+test("every purchase has a key of its own, and nobody else can work it out", async (t) => {
+  const oracle = await serve(t, (request) => (request.paid ? paid200() : quote402([option("10000")])));
+  const buy = (tool, args, config) => runPaidOracleTool(tool, args, { oracleBaseUrl: oracle.url, ...config });
+  const other = signedPayment("10000");
+  other.payload.authorization.nonce = `0x${"44".repeat(32)}`;
+
+  await buy(TOOL, { ...ARGS, ...PAY_1_CENT });
+  await buy(TOOL, { code: "print(2)", ...PAY_1_CENT });
+  await buy(TOOL, { ...ARGS, payment_header: base64(other) });
+  await buy("rug_liquidity_forensics", { ...ARGS, ...PAY_1_CENT });
+  await buy(TOOL, { ...ARGS, ...MPP });
+  await callTool(TOOL, { ...ARGS, ...PAY_1_CENT }, { SOVEREIGN_ORACLE_URL: oracle.url }); // the first call, in another process
+
+  const keys = withCredential(oracle.requests).map(({ headers }) => headers["idempotency-key"]);
+  assert.equal(new Set(keys).size, 6);
+  for (const key of keys) assert.match(key, /^[\w-]{40,}$/);
+  const priceQuestions = oracle.requests.filter(({ paid }) => !paid);
+  assert.deepEqual(priceQuestions.filter(({ headers }) => "idempotency-key" in headers), []);
+});
+
+test("an answer that this credential has bought before is not shown as a new one", async (t) => {
+  const again = { "PAYMENT-RESPONSE": base64(X402_RECEIPT), "Idempotent-Replayed": "true" };
+  const answers = [paid200({ entropy_hex: "ab" }), paid200({ entropy_hex: "ab" }, again)];
+  const oracle = await serve(t, (request) => (request.paid ? answers.shift() : quote402([option("10000")])));
+  const call = () => runPaidOracleTool(TOOL, { ...ARGS, ...PAY_1_CENT }, { oracleBaseUrl: oracle.url });
+
+  const [first, second] = [await call(), await call()];
+
+  assert.deepEqual([first.status, first.data, first.reason], ["settled", { entropy_hex: "ab" }, undefined]);
+  assert.deepEqual([second.status, second.data], ["settled", { entropy_hex: "ab" }]);
+  assert.match(second.reason, /bought before/i);
+  assert.match(second.reason, /new payment/i);
+});
+
+test("the paid answer may take longer than the price question", async (t) => {
+  const oracle = await serve(t, async (request) => {
+    if (!request.paid) return quote402([option("10000")]);
+    await new Promise((resolve) => setTimeout(resolve, 900));
+    return paid200({ stdout: "1" });
+  });
+
+  const result = await runPaidOracleTool(TOOL, { ...ARGS, ...PAY_1_CENT }, { oracleBaseUrl: oracle.url, timeoutMs: 400 });
+
+  assert.equal(result.status, "settled");
+});
+
+test("a price may take 20 seconds, and an answer that is paid for two minutes", async (t) => {
+  const reply = ({ status, headers = {}, body }) => ({
+    status,
+    ok: status === 200,
+    headers: new Headers(headers),
+    text: async () => JSON.stringify(body),
+  });
+  const fetchImpl = async (_url, { headers }) => reply(headers["X-Payment"] ? paid200() : quote402([option("10000")]));
+  const timers = t.mock.method(globalThis, "setTimeout");
+
+  const result = await runPaidOracleTool(TOOL, { ...ARGS, ...PAY_1_CENT }, { oracleBaseUrl: "https://oracle.example", fetchImpl });
+
+  assert.equal(result.status, "settled");
+  assert.deepEqual(timers.mock.calls.map(({ arguments: [, milliseconds] }) => milliseconds), [20_000, 120_000]);
+});
 
 /* ---------------------------- the receipt ---------------------------- */
 
@@ -540,6 +640,7 @@ for (const [name, headers] of [
     assert.equal(data.credential_sent, true);
     assert.deepEqual(data.data, { stdout: "4" });
     assert.match(data.reason, /no receipt that confirms the payment/);
-    assert.match(data.next_step, /before you sign another/i);
+    assert.match(data.next_step, CHECK_FIRST);
+    assert.doesNotMatch(data.next_step, ONCE_MORE);
   });
 }

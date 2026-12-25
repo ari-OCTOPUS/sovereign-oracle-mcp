@@ -12,11 +12,10 @@ const CAP = { expected_max_usd: 0.01 };
 /** Made-up host names, all on this machine. */
 const LOCAL = { allowPrivateUrls: true, lookupFn: async () => [{ address: "127.0.0.1", family: 4 }] };
 
+/** The text of a header with these ways to pay. */
+const encoded = (accepts, more = {}) => base64({ x402Version: 2, accepts, extensions: { bazaar: {} }, ...more });
 /** A 402 answer that is complete in every other respect. */
-const offer = (accepts, headers = {}) => ({
-  status: 402,
-  headers: { "PAYMENT-REQUIRED": base64({ x402Version: 2, accepts, extensions: { bazaar: {} } }), ...headers },
-});
+const offer = (accepts, headers = {}) => ({ status: 402, headers: { "PAYMENT-REQUIRED": encoded(accepts), ...headers } });
 const tempo = (amount) => ({ "WWW-Authenticate": `Payment realm="shop", method="tempo", chainId="4217", amount="${amount}"` });
 const tempoRequest = (amount, intent = "charge") => ({
   "WWW-Authenticate": `Payment realm="shop", method="tempo", intent="${intent}", request="${base64url({ amount, currency: "0x20c0000000000000000000000000000000000000", methodDetails: { chainId: 4217 } })}"`,
@@ -28,6 +27,7 @@ const tempoOffers = (...amounts) =>
   );
 /** The version 1 way to say it: in the body. */
 const bodyOffer = (amount) => ({ x402Version: 1, accepts: [option(undefined, { network: "base", maxAmountRequired: amount })] });
+const [CHEAP, DEAR] = [encoded([option("10000")]), encoded([option("99000000")])];
 const EURC = { asset: "0x60a3E35Cc302bFA44Cb288Bc5a4F316Fdb1adb42" };
 
 async function probe(t, answer, args = {}, host = "127.0.0.1") {
@@ -62,6 +62,13 @@ for (const [name, answer] of [
   ["one way to pay, next to one that can't be read", offer([option("99000000"), option("1", EURC)])],
   ["an offer in the body", { status: 402, body: bodyOffer("99000000") }],
   ["the body, under a cheap offer in the header", { ...offer([option("10000")]), body: bodyOffer("99000000") }],
+  ["the older header, beside a cheap offer in the newer one", offer([option("10000")], { "X-PAYMENT-REQUIRED": DEAR })],
+  ["the newer header, beside a cheap offer in the older one", offer([option("99000000")], { "X-PAYMENT-REQUIRED": CHEAP })],
+  // The encoding of the first offer ends with no sign, one or two. After such a sign, a careless reader stops.
+  ...["", "a", "ab"].map((note) => [
+    `the same header, sent twice (${encoded([option("10000")], { note }).match(/=*$/)[0].length} signs at the end)`,
+    offer([], { "PAYMENT-REQUIRED": [encoded([option("10000")], { note }), DEAR] }),
+  ]),
 ]) {
   test(`FAIL: $99 against a cap of one cent, in ${name}`, async (t) => {
     const result = await probe(t, answer, CAP);
@@ -81,6 +88,9 @@ for (const [name, answer] of [
   ["a card payment", offer([option("10000")], { "WWW-Authenticate": 'Payment method="stripe", amount="1"' })],
   ["a Tempo session, where the amount may be for each word", offer([option("10000")], tempoRequest("10000", "session"))],
   ["another token in the body", { ...offer([option("10000")]), body: { accepts: [option("10000", EURC)] } }],
+  ["a second header that can't be read", offer([option("10000")], { "X-PAYMENT-REQUIRED": "10000" })],
+  ["a second header that lists no way to pay", offer([option("10000")], { "X-PAYMENT-REQUIRED": base64({ price: "$99" }) })],
+  ["a body that breaks off", { ...offer([option("10000")]), body: `${JSON.stringify(bodyOffer("99000000")).slice(0, -1)}` }],
 ]) {
   test(`WARN, never PASS: a cap, and a price that can't be read: ${name}`, async (t) => {
     const result = await probe(t, answer, CAP);
@@ -92,9 +102,27 @@ for (const [name, answer] of [
   });
 }
 
+test("WARN, never PASS: a header that can't be read, over a cheap offer in the body", async (t) => {
+  const answer = { status: 402, headers: { "PAYMENT-REQUIRED": "%%%" }, body: { ...bodyOffer("10000"), extensions: { bazaar: {} } } };
+  const result = await probe(t, answer, CAP);
+
+  assert.equal(result.quote_source, "body");
+  assert.equal(result.trust_verdict, "WARN");
+  assert.deepEqual(result.risk_flags, ["price_unreadable"]);
+  assert.deepEqual(result.prices_usd, [null, 0.01]);
+  assert.equal(result.price_usd, null);
+});
+
+test("PASS: a page for people in the body is no offer", async (t) => {
+  const result = await probe(t, { ...offer([option("10000")]), body: "<html>Payment required</html>" }, CAP);
+
+  assert.equal(result.trust_verdict, "PASS");
+});
+
 test("a price that stands in the header and in the body is shown once", async (t) => {
   const result = await probe(t, { ...offer([option("10000")]), body: bodyOffer("10000") }, CAP);
 
+  assert.equal(result.quote_source, "header");
   assert.equal(result.trust_verdict, "PASS");
   assert.deepEqual(result.prices_usd, [0.01]);
 });
@@ -120,6 +148,14 @@ for (const [name, incomplete] of [
     assert.deepEqual(result.risk_flags, ["missing_or_invalid_payment_challenge"]);
   });
 }
+
+test("FAIL: an encoded offer with more text behind it is no offer", async (t) => {
+  const result = await probe(t, offer([], { "PAYMENT-REQUIRED": `${encoded([option("10000")], { note: "a" })}${DEAR}` }));
+
+  assert.equal(result.trust_verdict, "FAIL");
+  assert.deepEqual(result.risk_flags, ["missing_or_invalid_payment_challenge"]);
+  assert.deepEqual(result.prices_usd, [null]);
+});
 
 for (const [name, header] of [
   ["contradicts itself", 'Payment method="tempo", amount="10000", amount="99000000"'],

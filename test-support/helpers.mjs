@@ -91,14 +91,14 @@ export const withCredential = (requests) => requests.filter(hasCredential);
 
 /**
  * Local HTTP server. reply(request) returns {status, headers, body}, "hang" to
- * send headers and never finish, or "cut" to drop the connection.
+ * send headers and never finish, or "cut" to drop the connection. It may take its time.
  */
 export async function serve(t, reply) {
   const requests = [];
   const server = http.createServer((req, res) => {
     const chunks = [];
     req.on("data", (chunk) => chunks.push(chunk));
-    req.on("end", () => {
+    req.on("end", async () => {
       const text = Buffer.concat(chunks).toString("utf8");
       const request = {
         method: req.method,
@@ -109,7 +109,7 @@ export async function serve(t, reply) {
       };
       request.paid = hasCredential(request);
       requests.push(request);
-      const answer = reply(request);
+      const answer = await reply(request);
       if (answer === "cut") {
         req.socket.destroy();
         return;
