@@ -14,6 +14,7 @@ import {
   isPrivateOrReservedIp,
   normalizeSymbol,
 } from "../src/tools.mjs";
+import { MPP_RECEIPT, X402_RECEIPT, base64, base64url, option } from "../test-support/helpers.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const CLI_PATH = path.resolve(__dirname, "../bin/cli.mjs");
@@ -22,18 +23,10 @@ function encodeX402Header(priceAtomic, resourceUrl, hasBazaar = true) {
   const payload = {
     x402Version: 2,
     resource: { url: resourceUrl, description: "Mock Sovereign Endpoint" },
-    accepts: [
-      {
-        scheme: "exact",
-        network: "eip155:8453",
-        asset: "0x833589fCD6eDb6E08f4c7C32D4f71b54bdA02913",
-        amount: String(priceAtomic),
-        payTo: "0xF55c70F3aF7b5Af1CE92aCf65f39304b478a80dd",
-      },
-    ],
+    accepts: [option(String(priceAtomic))],
     extensions: hasBazaar ? { bazaar: { info: { input: { method: "POST" } } } } : {},
   };
-  return Buffer.from(JSON.stringify(payload), "utf8").toString("base64");
+  return base64(payload);
 }
 
 async function startMockServer() {
@@ -144,7 +137,7 @@ async function startMockServer() {
 
         res.writeHead(200, {
           "Content-Type": "application/json",
-          "PAYMENT-RESPONSE": "mock-settled-receipt-token",
+          ...(hasMppAuth ? { "Payment-Receipt": base64url(MPP_RECEIPT) } : { "PAYMENT-RESPONSE": base64(X402_RECEIPT) }),
         });
         res.end(
           JSON.stringify({
@@ -380,7 +373,7 @@ test("MCP stdio CLI handshake, tools/list (all 7 tools), free & paid tool routin
     const settledX402 = JSON.parse(paidX402.result.content[0].text);
     assert.equal(settledX402.status, "settled");
     assert.equal(settledX402.data.paid_via, "x402");
-    assert.equal(settledX402.payment_receipt_header, "mock-settled-receipt-token");
+    assert.equal(settledX402.payment_receipt_header, base64(X402_RECEIPT));
     assert.deepEqual(settledX402.data.received_payload, { code: "print(42)", timeout_sec: 2 });
 
     // 8. Paid tool with Tempo MPP authorization_payment passthrough settles via Authorization: Payment
@@ -395,6 +388,7 @@ test("MCP stdio CLI handshake, tools/list (all 7 tools), free & paid tool routin
     const settledMpp = JSON.parse(paidMpp.result.content[0].text);
     assert.equal(settledMpp.status, "settled");
     assert.equal(settledMpp.data.paid_via, "mpp");
+    assert.equal(settledMpp.payment_receipt_header, base64url(MPP_RECEIPT));
 
     // 9. Unknown tool returns JSON-RPC -32602 Invalid Params
     const badTool = await client.request("tools/call", { name: "does_not_exist", arguments: {} });

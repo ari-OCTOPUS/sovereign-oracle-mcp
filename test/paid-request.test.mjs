@@ -5,6 +5,7 @@
  */
 import test from "node:test";
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 
 import { runPaidOracleTool } from "../src/tools.mjs";
 import {
@@ -222,6 +223,26 @@ test("a server that repeats the request headers can't get the credential into th
     assert.ok(!printed.includes(Object.values(env)[0]), `${Object.keys(env)[0]} was printed`);
   }
 });
+
+/* ---------------------------- checksum of the question ---------------------------- */
+
+for (const [rail, credential] of [
+  ["x402", { payment_header: X402 }],
+  ["Tempo", { authorization_payment: MPP }],
+]) {
+  // Without this header the paid server refuses every payment over Tempo.
+  test(`a call paid over ${rail} carries the RFC 9530 checksum of exactly the text that was sent`, async (t) => {
+    const oracle = await serve(t, sellerAt1Cent);
+
+    await callTool(TOOL, { code: 'print("\u0633\u0644\u0627\u0645")', ...credential }, { SOVEREIGN_ORACLE_URL: oracle.url });
+
+    assert.equal(oracle.requests.length, 2);
+    for (const { headers, text } of oracle.requests) {
+      const checksum = createHash("sha256").update(text, "utf8").digest("base64");
+      assert.equal(headers["content-digest"], `sha-256=:${checksum}:`);
+    }
+  });
+}
 
 /* ---------------------------- one credential at a time ---------------------------- */
 

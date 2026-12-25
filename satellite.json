@@ -1,7 +1,7 @@
 {
   "satellite": 1,
   "name": "sovereign-oracle-mcp",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "summary": "MCP server with two free tools (funding spreads, payment endpoint probe) and five paid oracle tools.",
   "kind": "mcp-stdio",
   "start": ["node", "bin/cli.mjs"],

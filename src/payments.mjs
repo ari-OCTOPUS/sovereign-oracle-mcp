@@ -6,6 +6,8 @@
  * price is never paid.
  */
 
+import { isUnencrypted } from "./public_fetch.mjs";
+
 /* ------------------------- x402 & MPP Header Decoders ------------------------- */
 
 export function decodeBase64Json(rawHeader) {
@@ -78,7 +80,6 @@ export function parseX402Quote(headers, bodyJson = null) {
   let asset = "";
   let scheme = "";
   let amountAtomic = "";
-  let priceUsd = null;
   let payTo = "";
   let hasBazaar = false;
   let acceptsCount = 0;
@@ -94,11 +95,8 @@ export function parseX402Quote(headers, bodyJson = null) {
       asset = String(first.asset || "");
       amountAtomic = String(first.amount ?? first.maxAmountRequired ?? "");
       payTo = String(first.payTo || "");
-      if (/^\d+$/.test(amountAtomic)) {
-        priceUsd = Number((Number(amountAtomic) / 1_000_000).toFixed(6));
-      }
       hasBazaar = Boolean(decoded.extensions && typeof decoded.extensions === "object" && "bazaar" in decoded.extensions);
-      x402Compliant = Boolean(network && amountAtomic && payTo);
+      x402Compliant = Boolean(network && payTo && /^\d+$/.test(amountAtomic));
     }
   }
 
@@ -110,7 +108,6 @@ export function parseX402Quote(headers, bodyJson = null) {
     network,
     asset,
     amount_atomic: amountAtomic,
-    price_usd: priceUsd,
     pay_to: payTo,
     accepts_count: acceptsCount,
     has_bazaar_extension: hasBazaar,
@@ -123,8 +120,6 @@ export function parseX402Quote(headers, bodyJson = null) {
 
 /* ------------------------- Where a credential may go ------------------------- */
 
-const THIS_MACHINE = /^(localhost|127(\.\d{1,3}){3}|\[::1\])$/;
-
 /** The full address of a paid route. Plain http would show the credential to everyone on the way. */
 export function paidEndpointUrl(baseUrl, path) {
   let url = null;
@@ -133,9 +128,7 @@ export function paidEndpointUrl(baseUrl, path) {
   } catch {
     // Reported below without repeating the address, which may hold a password.
   }
-  const encrypted = url?.protocol === "https:";
-  const local = url?.protocol === "http:" && THIS_MACHINE.test(url.hostname);
-  if (!(encrypted || local) || url.username || url.password) {
+  if (!/^https?:$/.test(url?.protocol) || isUnencrypted(url) || url.username || url.password) {
     throw new Error(
       "SOVEREIGN_ORACLE_URL must be an https:// address without a user name or password. " +
         "Plain http:// is allowed only for this machine (127.0.0.1, localhost or [::1]). Nothing was sent."
@@ -167,9 +160,6 @@ const standingValue = (source, config) => config[source.setting] ?? process.env[
 
 function readCredential({ rail, name, value }) {
   if (value === undefined || value === null) return null;
-  if (typeof value !== "string") {
-    throw new Error(`${name} must be text: the encoded payment credential. Nothing was sent.`);
-  }
   const text = value.trim();
   if (!text) return null;
   if (!/^[\x20-\x7e]+$/.test(text)) {
@@ -258,11 +248,12 @@ function x402OptionUsd(option) {
 /**
  * The price in a Tempo MPP challenge. The amount stands in the challenge itself or in its
  * encoded request object. A challenge that names no token means a dollar token: every
- * Tempo token counts in millionths.
+ * Tempo token counts in millionths. Only a "charge" is a price for one call: the amount of
+ * a "session" can be for each word, and a "subscription" is paid again and again.
  */
-function tempoChallengeUsd({ method, request, amount, currency, chainId }) {
+function tempoChallengeUsd({ method, intent = "charge", request, amount, currency, chainId }) {
   const details = isGiven(request) ? decodeBase64Json(request) : {};
-  if (method !== "tempo" || !details) return null;
+  if (method !== "tempo" || intent !== "charge" || !details) return null;
   const chain = `eip155:${details.methodDetails?.chainId ?? chainId ?? 4217}`;
   if (chain !== TEMPO) return null;
   const amounts = [details.amount, amount].filter(isGiven);
@@ -270,15 +261,31 @@ function tempoChallengeUsd({ method, request, amount, currency, chainId }) {
   return highest(amounts.map((value) => toUsd(TEMPO, details.currency ?? currency ?? PATH_USD, value)));
 }
 
+/** The prices in a list of x402 ways to pay, or undefined when there is no such list. */
+const x402PricesUsd = (offer) => (Array.isArray(offer?.accepts) ? offer.accepts.map(x402OptionUsd) : undefined);
+
+/** The price over Tempo, or undefined when the server doesn't offer that way. */
+function mppPriceUsd(quote) {
+  if (!quote.mpp_header_present) return undefined;
+  return quote.mpp_repeated ? null : tempoChallengeUsd(quote.mpp_challenge);
+}
+
 /**
- * The live price for each way to pay in a 402 answer: dollars, null when it can't be read,
- * or undefined when the server doesn't offer that way.
+ * Every price in a 402 answer: dollars, or null for one that can't be read. A version 1 client
+ * reads the body and a version 2 client the header, so a price in either counts.
+ */
+export function offeredPricesUsd(quote, body) {
+  const x402 = [quote.raw_decoded_quote, body].flatMap((offer) => x402PricesUsd(offer) ?? []);
+  return [...new Set([...x402, mppPriceUsd(quote)])].filter((usd) => usd !== undefined);
+}
+
+/**
+ * The live price for each rail in a 402 answer: dollars, null when it can't be read,
+ * or undefined when the server doesn't offer that rail.
  */
 export function livePricesUsd(quote) {
-  const accepts = quote.raw_decoded_quote?.accepts;
-  const x402 = Array.isArray(accepts) ? highest(accepts.map(x402OptionUsd)) : undefined;
-  if (!quote.mpp_header_present) return { x402, mpp: undefined };
-  return { x402, mpp: quote.mpp_repeated ? null : tempoChallengeUsd(quote.mpp_challenge) };
+  const x402 = x402PricesUsd(quote.raw_decoded_quote);
+  return { x402: x402 && highest(x402), mpp: mppPriceUsd(quote) };
 }
 
 /**
@@ -304,6 +311,12 @@ export function signedAmountUsd({ rail, token }) {
   const amounts = signed.map(({ token: asset, amount }) => toUsd(network, asset, amount));
   if (accepted) amounts.push(x402OptionUsd(accepted));
   return highest(amounts);
+}
+
+/** True when a receipt says that the payment went through. x402 and Tempo MPP each say it in their own way. */
+export function isPaymentReceipt(header) {
+  const receipt = decodeBase64Json(header);
+  return receipt?.success === true || receipt?.status === "success";
 }
 
 /** The most one call may cost: the operator's own limit, or else the tool's listed price. */

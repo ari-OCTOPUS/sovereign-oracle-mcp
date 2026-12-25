@@ -7,8 +7,10 @@ import assert from "node:assert/strict";
 
 import { runPaidOracleTool } from "../src/tools.mjs";
 import {
+  MPP_RECEIPT,
   SELLER,
   USDC_ON_BASE,
+  X402_RECEIPT,
   base64,
   base64url,
   callTool,
@@ -252,6 +254,8 @@ for (const [name, params] of [
   ["an unknown token", { request: tempoRequest("10000", { currency: "0x20c0000000000000000000000000000000000009" }) }],
   ["a test network", { chainId: "42431", amount: "10000" }],
   ["another payment method", { method: "stripe", amount: "10000" }],
+  ["a session, where the amount may be for each word", { intent: "session", request: tempoRequest("10000") }],
+  ["a subscription, which is paid again and again", { intent: "subscription", request: tempoRequest("10000") }],
 ]) {
   test(`an unknown Tempo price is not paid (${name})`, async (t) => {
     const quote = quote402([option("10000")], challenge({ method: "tempo", ...params }));
@@ -330,17 +334,18 @@ for (const limit of ["ten cents", "-1", "$5", "Infinity", "0,05", "1e3", " "]) {
   });
 }
 
-test("the price limit can't be changed from a tool call", async (t) => {
-  const { data, sent } = await callWithQuote(t, quote402([option("500000000")]), {
-    ...PAY_1_CENT,
-    max_price_usd: 1000,
-    price_limit_usd: 1000,
-    SOVEREIGN_MAX_PRICE_USD: "1000",
-  });
+for (const name of ["max_price_usd", "price_limit_usd", "maxPriceUsd", "SOVEREIGN_MAX_PRICE_USD"]) {
+  test(`the price limit can't be changed from a tool call (${name})`, async (t) => {
+    const { isError, data, requests } = await callWithQuote(t, quote402([option("500000000")]), {
+      ...PAY_1_CENT,
+      [name]: 1000,
+    });
 
-  assert.deepEqual(sent, []);
-  assert.equal(data.price_limit_usd, 0.01);
-});
+    assert.equal(isError, true);
+    assert.match(data.error, /^Invalid arguments/);
+    assert.deepEqual(requests, []);
+  });
+}
 
 /* ---------------------------- after the credential was sent ---------------------------- */
 
@@ -382,5 +387,53 @@ for (const failure of ["cut", "hang"]) {
     assert.equal(result.credential_sent, true);
     assert.match(result.error, /the paid server did not answer/i);
     assert.match(result.next_step, /before you sign another/i);
+  });
+}
+
+/* ---------------------------- the receipt ---------------------------- */
+
+/** Pays a server that answers the paid call with these headers. */
+async function callWithReceipt(t, headers) {
+  const oracle = await serve(t, (request) =>
+    request.paid ? paid200({ stdout: "4" }, headers) : quote402([option("10000")])
+  );
+  return callTool(TOOL, { ...ARGS, ...PAY_1_CENT }, { SOVEREIGN_ORACLE_URL: oracle.url });
+}
+
+for (const [name, headers] of [
+  ["x402", { "PAYMENT-RESPONSE": base64(X402_RECEIPT) }],
+  ["x402 version 1", { "X-PAYMENT-RESPONSE": base64(X402_RECEIPT) }],
+  ["Tempo MPP", { "Payment-Receipt": base64url(MPP_RECEIPT) }],
+]) {
+  test(`a receipt of ${name} confirms the payment`, async (t) => {
+    const { data } = await callWithReceipt(t, headers);
+
+    assert.equal(data.status, "settled");
+    assert.equal(data.payment_receipt_header, Object.values(headers)[0]);
+    assert.deepEqual(data.data, { stdout: "4" });
+    assert.equal(data.next_step, undefined);
+  });
+}
+
+for (const [name, headers] of [
+  ["no receipt", {}],
+  ["an empty receipt", { "PAYMENT-RESPONSE": "" }],
+  ["a receipt that can't be read", { "PAYMENT-RESPONSE": "thank-you" }],
+  ["a receipt that says the payment failed", { "PAYMENT-RESPONSE": base64({ ...X402_RECEIPT, success: false }) }],
+  ["a receipt that names no outcome", { "PAYMENT-RESPONSE": base64({ transaction: X402_RECEIPT.transaction }) }],
+  ["a receipt whose outcome is only a word", { "PAYMENT-RESPONSE": base64({ ...X402_RECEIPT, success: "false" }) }],
+  ["a receipt that is only a number", { "PAYMENT-RESPONSE": base64(1) }],
+  ["a receipt that is null", { "PAYMENT-RESPONSE": base64(null) }],
+  ["a Tempo MPP receipt that says pending", { "Payment-Receipt": base64url({ ...MPP_RECEIPT, status: "pending" }) }],
+]) {
+  test(`an answer with ${name} is not called settled`, async (t) => {
+    const { isError, data } = await callWithReceipt(t, headers);
+
+    assert.equal(isError, false);
+    assert.equal(data.status, "completed_unconfirmed");
+    assert.equal(data.credential_sent, true);
+    assert.deepEqual(data.data, { stdout: "4" });
+    assert.match(data.reason, /no receipt that confirms the payment/);
+    assert.match(data.next_step, /before you sign another/i);
   });
 }
