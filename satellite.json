@@ -1,0 +1,33 @@
+{
+  "satellite": 1,
+  "name": "sovereign-oracle-mcp",
+  "version": "1.1.0",
+  "summary": "MCP server with two free tools (funding spreads, payment endpoint probe) and five paid oracle tools.",
+  "kind": "mcp-stdio",
+  "start": ["node", "bin/cli.mjs"],
+  "stop_file_setting": "SOVEREIGN_STOP_FILE",
+  "check": ["node", "--test"],
+  "status": null,
+  "needs": { "node": ">=18.18.0" },
+  "hosts": [
+    "api.hyperliquid.xyz",
+    "mainnet.zklighter.elliot.ai",
+    "x402.master-painting.com",
+    "*"
+  ],
+  "settings": [
+    { "name": "SOVEREIGN_ORACLE_URL", "secret": false, "about": "Address of the paid server. https only, except on this machine." },
+    { "name": "SOVEREIGN_PAYMENT_HEADER", "secret": true, "about": "Signed x402 payment. Spends money." },
+    { "name": "SOVEREIGN_AUTHORIZATION_PAYMENT", "secret": true, "about": "Tempo MPP credential. Spends money." },
+    { "name": "SOVEREIGN_MAX_PRICE_USD", "secret": false, "about": "The most one paid call may cost, in US dollars. Without it: the tool's listed price." },
+    { "name": "SOVEREIGN_STOP_FILE", "secret": false, "about": "Full path of the host's stop file. While it exists, no tool sends anything." },
+    { "name": "SOVEREIGN_ALLOW_PRIVATE_URLS", "secret": false, "about": "1 lets the probe tool reach private addresses. For tests only." },
+    { "name": "HYPERLIQUID_API_URL", "secret": false, "about": "Another address for Hyperliquid's public API." },
+    { "name": "LIGHTER_FUNDING_URL", "secret": false, "about": "Another address for Lighter's public API." }
+  ],
+  "owner_only": [
+    { "action": "set a payment credential", "reason": "spends money" },
+    { "action": "set SOVEREIGN_MAX_PRICE_USD", "reason": "changes how much one call may cost" },
+    { "action": "merge to main, or create a version tag", "reason": "publishes code that other people run" }
+  ]
+}

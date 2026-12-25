@@ -1,7 +1,7 @@
 ---
 name: sovereign-oracle-mcp
 description: Live no-KYC perp funding arbitrage scanner, x402/Tempo MPP compliance prober, Base ERC-20 rug/LP forensics, ERC-8183 escrow deliverable evaluator, and Ed25519-attested Python sandbox via MCP over stdio.
-version: 1.0.0
+version: 1.1.0
 author: Sovereign Protocol Lab
 homepage: https://x402.master-painting.com
 tags:
@@ -23,7 +23,7 @@ metadata:
     install:
       - id: npx-mcp
         kind: node
-        package: github:ari-OCTOPUS/sovereign-oracle-mcp
+        package: github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
         bins:
           - sovereign-oracle-mcp
     env:
@@ -31,11 +31,15 @@ metadata:
         - SOVEREIGN_ORACLE_URL
         - SOVEREIGN_PAYMENT_HEADER
         - SOVEREIGN_AUTHORIZATION_PAYMENT
+        - SOVEREIGN_MAX_PRICE_USD
+        - SOVEREIGN_STOP_FILE
 ---
 
 # Sovereign Oracle MCP Skill (OpenClaw / ClawHub)
 
-Zero-dependency MCP server giving autonomous agents **2 instant free tools** (zero API keys, zero payment setup) plus **5 Ed25519-attested x402 / Tempo MPP paid intelligence tools** backed by `https://x402.master-painting.com`.
+Zero-dependency MCP server giving autonomous agents **2 instant free tools** (zero API keys, zero payment setup) plus **5 Ed25519-attested x402 / Tempo MPP paid intelligence tools** that need the server at `https://x402.master-painting.com`.
+
+That server is off at the moment (last checked on 25 December 2026). While it is off, a paid tool answers `server_unavailable`: sign no payment, tell the user that the tool is not available, and use the free tools where they fit.
 
 ## When to Use This Skill
 
@@ -51,7 +55,7 @@ Use these tools whenever a user or autonomous workflow asks to:
 ## Quick Launch (MCP stdio)
 
 ```bash
-npx -y github:ari-OCTOPUS/sovereign-oracle-mcp
+npx -y --allow-git=all github:ari-OCTOPUS/sovereign-oracle-mcp#v1.1.0
 ```
 
 Or run locally without npm registry:
@@ -73,14 +77,18 @@ node ./bin/cli.mjs
 
 ## Agent Payment Workflow (x402 & Tempo MPP)
 
-1. Call any paid tool without payment credentials first to receive a live structured `status: "payment_required"` response containing the exact decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and `mpp_challenge`.
-2. Sign an EIP-3009 USDC authorization (x402) or Tempo MPP credential with the agent wallet.
-3. Re-call the tool passing either:
+1. Call any paid tool without a payment credential first. If the answer is `server_unavailable`, stop here. Otherwise it has `status: "payment_required"`, the live price (`live_price_usd`), the decoded `x402_quote` (`network`, `asset`, `amount_atomic`, `pay_to`) and the `mpp_challenge`.
+2. If `warning` is not empty, stop: the price is above the limit or can't be read, and a payment would not be sent. Otherwise sign an EIP-3009 USDC authorization (x402) or a Tempo MPP credential for exactly that price.
+3. Call the tool again with one credential, never both:
    - `payment_header` argument (or env `SOVEREIGN_PAYMENT_HEADER`) -> forwarded as `X-Payment` and `PAYMENT-SIGNATURE`, OR
    - `authorization_payment` argument (or env `SOVEREIGN_AUTHORIZATION_PAYMENT`) -> forwarded as `Authorization: Payment <token>`.
-4. Verify the returned `attestation` (`Ed25519` signature) against `https://x402.master-painting.com/.well-known/jwks.json`.
+4. Read `status` before anything else. After `payment_refused` or `payment_unconfirmed`, or any answer with `credential_sent: true` and no result, the payment may already have been taken. Check it before you sign another one.
+5. Verify the returned `attestation` (`Ed25519` signature) against `https://x402.master-painting.com/.well-known/jwks.json`.
 
 ## Guardrails
 
 - `x402_endpoint_probe` blocks all loopback, RFC 1918 private, link-local (`169.254.0.0/16`), IPv6 ULA (`fc00::/7`, Fly `fdaa::`), `.internal`, `.flycast`, and redirect-to-private SSRF targets.
 - Never expose raw private keys in tool arguments; pass only signed per-request payment payloads.
+- One paid call costs at most the tool's listed price. Only the person who runs the server can change that (`SOVEREIGN_MAX_PRICE_USD`); no tool argument can.
+- A payment credential goes only to the configured `https://` server. Redirects are not followed.
+- When a tool answers that it was stopped by the owner, do not try again.
